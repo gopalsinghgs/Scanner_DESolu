@@ -1,16 +1,14 @@
 /**
  * App.js
  *
- * QR Code Scanner with In-App WebView.
+ * QR Code Scanner + In-App WebView + Location tagging.
  *
  * Flow:
- *   Home  →  Scanner (camera + QR detection)
- *         →  scanned value
- *              ├─ http/https URL  → WebViewScreen (opens INSIDE the app)
- *              └─ plain text      → ResultScreen (with "open as link" option)
- *
- * Nothing ever opens in an external browser — all web content is rendered
- * by the in-app WebView.
+ *   Home
+ *     → Scanner  (camera + GPS running simultaneously)
+ *         → scanned value + location snapshot
+ *              ├─ http/https or bare domain  → WebViewScreen (in-app browser)
+ *              └─ plain text                → ResultScreen (shows value + location)
  */
 
 import React, {useCallback, useState} from 'react';
@@ -21,7 +19,7 @@ import ScannerScreen from './src/screens/ScannerScreen';
 import WebViewScreen from './src/screens/WebViewScreen';
 import ResultScreen from './src/screens/ResultScreen';
 
-/** Force any bare value (e.g. "example.com") into a proper https URL. */
+/** Normalise any bare value into a proper https:// URL, or return null. */
 const toURL = value => {
   const trimmed = (value || '').trim();
   if (!trimmed) {
@@ -30,7 +28,6 @@ const toURL = value => {
   if (/^https?:\/\//i.test(trimmed)) {
     return trimmed;
   }
-  // Treat values that look like domains as links
   if (/^[\w-]+(\.[\w-]+)+/.test(trimmed)) {
     return `https://${trimmed}`;
   }
@@ -38,39 +35,47 @@ const toURL = value => {
 };
 
 const App = () => {
-  const [screen, setScreen] = useState('home'); // 'home' | 'scanner' | 'browser' | 'result'
+  const [screen, setScreen] = useState('home'); // 'home'|'scanner'|'browser'|'result'
   const [scannedValue, setScannedValue] = useState(null);
+  const [scannedLocation, setScannedLocation] = useState(null); // { latitude, longitude, accuracy, address }
   const [openURL, setOpenURL] = useState(null);
 
-  // ── navigation helpers ──────────────────────────────────────────────────
+  // ── navigation ────────────────────────────────────────────────────────────
   const goHome = useCallback(() => {
     setScreen('home');
     setScannedValue(null);
+    setScannedLocation(null);
     setOpenURL(null);
   }, []);
 
   const startScan = useCallback(() => {
     setScannedValue(null);
+    setScannedLocation(null);
     setOpenURL(null);
     setScreen('scanner');
   }, []);
 
-  // Called by the scanner exactly once per QR code.
-  const handleScanned = useCallback(value => {
+  /**
+   * Called by ScannerScreen with the decoded QR value AND the location
+   * snapshot at the moment of scanning.
+   *
+   * @param {string} value        - decoded QR string
+   * @param {object|null} location - { latitude, longitude, accuracy, address }
+   */
+  const handleScanned = useCallback((value, location) => {
     setScannedValue(value);
+    setScannedLocation(location || null);
 
     const url = toURL(value);
     if (url) {
-      // It's a link → open in the in-app WebView
       setOpenURL(url);
       setScreen('browser');
     } else {
-      // Plain text / other content → show it on a result screen
       setScreen('result');
     }
   }, []);
 
-  // From the result screen: try opening the raw text as a link.
+  // From ResultScreen: open the raw text as a link
   const openScannedAsLink = useCallback(() => {
     const url = toURL(scannedValue);
     if (url) {
@@ -79,15 +84,14 @@ const App = () => {
     }
   }, [scannedValue]);
 
-  // ── render ──────────────────────────────────────────────────────────────
+  // ── render ────────────────────────────────────────────────────────────────
   return (
     <>
-      <StatusBar
-        barStyle="light-content"
-        backgroundColor="#121212"
-      />
+      <StatusBar barStyle="light-content" backgroundColor="#121212" />
 
-      {screen === 'home' && <HomeScreen onStartScan={startScan} />}
+      {screen === 'home' && (
+        <HomeScreen onStartScan={startScan} />
+      )}
 
       {screen === 'scanner' && (
         <ScannerScreen onScanned={handleScanned} />
@@ -100,7 +104,7 @@ const App = () => {
       {screen === 'result' && (
         <ResultScreen
           value={scannedValue}
-          isLink={false}
+          location={scannedLocation}
           onOpenAsLink={openScannedAsLink}
           onScanAgain={startScan}
         />

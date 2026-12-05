@@ -1,17 +1,18 @@
 /**
  * ScannerScreen.js
  *
- * Full-screen QR code scanner using react-native-camera-kit.
+ * Full-screen QR code scanner — captures both the QR value AND the
+ * device's current GPS location at the moment of scanning.
  *
- * Works on both Android and iOS.
- * - Requests camera permission at runtime (Android 6+ / iOS).
- * - <Camera scanBarcode onReadCode> handles everything natively.
- * - scanLock prevents duplicate fires for the same code.
+ * Uses:
+ *  - react-native-camera-kit  → camera preview + QR detection
+ *  - @react-native-community/geolocation  → GPS coordinates
+ *  - Nominatim reverse-geocoding (via useLocation hook)  → readable address
  */
 
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
-  Alert,
+  ActivityIndicator,
   Linking,
   PermissionsAndroid,
   Platform,
@@ -22,20 +23,50 @@ import {
   Vibration,
   View,
 } from 'react-native';
-// Import Camera and CameraType directly from their dist files.
-// The main package export wraps Camera in React.lazy() (Metro can't bundle
-// dynamic import()), and CameraType lives in dist/types — importing from
-// the top-level package causes both to be undefined at runtime.
 import Camera from 'react-native-camera-kit/dist/Camera.android';
 import {CameraType} from 'react-native-camera-kit/dist/types';
+import Geolocation from '@react-native-community/geolocation';
+
+// Configure geolocation once
+Geolocation.setRNConfiguration({
+  skipPermissionRequests: false,
+  authorizationLevel: 'whenInUse',
+  locationProvider: 'auto',
+});
+
+// ─── reverse-geocode helper ───────────────────────────────────────────────────
+async function reverseGeocode(lat, lon) {
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&zoom=10&addressdetails=1`,
+      {headers: {'User-Agent': 'QRScannerApp/1.0', 'Accept-Language': 'en'}},
+    );
+    if (!res.ok) {
+      return null;
+    }
+    const data = await res.json();
+    const a = data.address || {};
+    const parts = [
+      a.city || a.town || a.village || a.county,
+      a.state,
+      a.country,
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(', ') : data.display_name || null;
+  } catch {
+    return null;
+  }
+}
 
 // ─── component ────────────────────────────────────────────────────────────────
 
 const ScannerScreen = ({onScanned}) => {
-  const [permissionStatus, setPermissionStatus] = useState('checking'); // 'checking' | 'granted' | 'denied'
+  const [cameraPermission, setCameraPermission] = useState('checking');
+  const [locationReady, setLocationReady] = useState(false);
+  const [locationLabel, setLocationLabel] = useState('Locating…');
+  const locationRef = useRef(null); // holds coords + address without re-rendering
   const scanLock = useRef(false);
 
-  // ── 1. Request camera permission ─────────────────────────────────────────
+  // ── 1. Camera permission ──────────────────────────────────────────────────
   useEffect(() => {
     (async () => {
       if (Platform.OS === 'android') {
@@ -44,37 +75,88 @@ const ScannerScreen = ({onScanned}) => {
             PermissionsAndroid.PERMISSIONS.CAMERA,
             {
               title: 'Camera Permission',
-              message:
-                'This app needs camera access to scan QR codes.',
+              message: 'This app needs camera access to scan QR codes.',
               buttonPositive: 'Allow',
               buttonNegative: 'Deny',
             },
           );
-          if (result === PermissionsAndroid.RESULTS.GRANTED) {
-            setPermissionStatus('granted');
-          } else {
-            setPermissionStatus('denied');
-          }
+          setCameraPermission(
+            result === PermissionsAndroid.RESULTS.GRANTED ? 'granted' : 'denied',
+          );
         } catch {
-          setPermissionStatus('denied');
+          setCameraPermission('denied');
         }
       } else {
-        // iOS: camera-kit handles the native permission prompt itself
-        setPermissionStatus('granted');
+        setCameraPermission('granted');
       }
     })();
   }, []);
 
-  // ── 2. Open device settings when permanently denied ──────────────────────
-  const openSettings = useCallback(() => {
-    if (Platform.OS === 'ios') {
-      Linking.openURL('app-settings:');
-    } else {
-      Linking.openSettings();
+  // ── 2. Location permission + GPS fetch ───────────────────────────────────
+  useEffect(() => {
+    let cancelled = false;
+
+    async function fetchLocation() {
+      // Android: request location permission
+      if (Platform.OS === 'android') {
+        const granted = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+          {
+            title: 'Location Permission',
+            message:
+              'QR Scanner uses your location to tag each scan with where it happened.',
+            buttonPositive: 'Allow',
+            buttonNegative: 'Skip',
+          },
+        );
+        if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+          if (!cancelled) {
+            setLocationLabel('Location unavailable');
+            setLocationReady(true);
+          }
+          return;
+        }
+      }
+
+      // Get GPS coordinates
+      Geolocation.getCurrentPosition(
+        async pos => {
+          if (cancelled) {
+            return;
+          }
+          const {latitude, longitude, accuracy} = pos.coords;
+          const address = await reverseGeocode(latitude, longitude);
+
+          if (!cancelled) {
+            locationRef.current = {latitude, longitude, accuracy, address};
+            setLocationLabel(address || `${latitude.toFixed(4)}, ${longitude.toFixed(4)}`);
+            setLocationReady(true);
+          }
+        },
+        () => {
+          if (!cancelled) {
+            setLocationLabel('Location unavailable');
+            setLocationReady(true);
+          }
+        },
+        {enableHighAccuracy: true, timeout: 15000, maximumAge: 60000},
+      );
     }
+
+    fetchLocation();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // ── 3. QR code read handler ──────────────────────────────────────────────
+  // ── 3. Open device settings ───────────────────────────────────────────────
+  const openSettings = useCallback(() => {
+    Platform.OS === 'ios'
+      ? Linking.openURL('app-settings:')
+      : Linking.openSettings();
+  }, []);
+
+  // ── 4. QR scan handler ────────────────────────────────────────────────────
   const handleReadCode = useCallback(
     event => {
       const value = event?.nativeEvent?.codeStringValue;
@@ -83,26 +165,27 @@ const ScannerScreen = ({onScanned}) => {
       }
       scanLock.current = true;
       Vibration.vibrate(80);
-      onScanned(value);
+      // Pass both the scanned value and the current location snapshot
+      onScanned(value, locationRef.current);
     },
     [onScanned],
   );
 
-  // ── 4. Render: waiting for permission ────────────────────────────────────
-  if (permissionStatus === 'checking') {
+  // ── 5. Render: checking permissions ──────────────────────────────────────
+  if (cameraPermission === 'checking') {
     return (
       <View style={styles.centred}>
-        <Text style={styles.icon}>📷</Text>
-        <Text style={styles.infoText}>Requesting camera permission…</Text>
+        <ActivityIndicator size="large" color="#00C853" />
+        <Text style={styles.infoText}>Requesting permissions…</Text>
       </View>
     );
   }
 
-  // ── 5. Render: permission denied ─────────────────────────────────────────
-  if (permissionStatus === 'denied') {
+  // ── 6. Render: camera denied ──────────────────────────────────────────────
+  if (cameraPermission === 'denied') {
     return (
       <View style={styles.centred}>
-        <Text style={styles.icon}>🚫</Text>
+        <Text style={styles.bigIcon}>🚫</Text>
         <Text style={styles.titleText}>Camera Access Denied</Text>
         <Text style={styles.infoText}>
           Please enable camera permission in your device settings to scan QR
@@ -115,34 +198,31 @@ const ScannerScreen = ({onScanned}) => {
     );
   }
 
-  // ── 6. Render: live scanner ───────────────────────────────────────────────
+  // ── 7. Render: live scanner ───────────────────────────────────────────────
   return (
     <View style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor="#000" />
 
-      {/* Camera with built-in QR scanning */}
+      {/* Camera preview */}
       <Camera
         style={StyleSheet.absoluteFill}
         cameraType={CameraType.Back}
-        // Enable barcode / QR scanning
         scanBarcode
         allowedBarcodeTypes={['qr']}
         onReadCode={handleReadCode}
-        // Throttle so the same QR doesn't fire 30 times/sec
         scanThrottleDelay={1500}
-        // Show camera preview fullscreen
         resizeMode="cover"
       />
 
-      {/* Dark overlay with transparent scan window */}
+      {/* Overlay */}
       <View style={styles.overlay} pointerEvents="none">
+        {/* Top dark band */}
         <View style={styles.overlayTop} />
 
+        {/* Middle row: dark | transparent window | dark */}
         <View style={styles.overlayMiddle}>
           <View style={styles.overlaySide} />
-          {/* Transparent window — camera shows through */}
           <View style={styles.scanWindow}>
-            {/* Green corner markers */}
             <View style={[styles.corner, styles.cornerTL]} />
             <View style={[styles.corner, styles.cornerTR]} />
             <View style={[styles.corner, styles.cornerBL]} />
@@ -151,8 +231,24 @@ const ScannerScreen = ({onScanned}) => {
           <View style={styles.overlaySide} />
         </View>
 
+        {/* Bottom band: hint + location pill */}
         <View style={styles.overlayBottom}>
           <Text style={styles.hintText}>Point the camera at a QR code</Text>
+
+          {/* Location pill — shown below the hint */}
+          <View style={styles.locationPill}>
+            <Text style={styles.locationIcon}>📍</Text>
+            <Text style={styles.locationText} numberOfLines={1}>
+              {locationReady ? locationLabel : 'Locating…'}
+            </Text>
+            {!locationReady && (
+              <ActivityIndicator
+                size="small"
+                color="#00C853"
+                style={styles.locationSpinner}
+              />
+            )}
+          </View>
         </View>
       </View>
     </View>
@@ -172,7 +268,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#000',
   },
 
-  // ── permission / loading screens ─────────────────────────────────────────
   centred: {
     flex: 1,
     alignItems: 'center',
@@ -180,7 +275,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#121212',
     padding: 32,
   },
-  icon: {
+  bigIcon: {
     fontSize: 56,
     marginBottom: 16,
   },
@@ -211,13 +306,13 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 
-  // ── overlay ──────────────────────────────────────────────────────────────
+  // overlay
   overlay: {
     ...StyleSheet.absoluteFillObject,
   },
   overlayTop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.65)',
+    backgroundColor: 'rgba(0,0,0,0.60)',
   },
   overlayMiddle: {
     flexDirection: 'row',
@@ -225,27 +320,52 @@ const styles = StyleSheet.create({
   },
   overlaySide: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.65)',
+    backgroundColor: 'rgba(0,0,0,0.60)',
   },
   scanWindow: {
     width: WINDOW_SIZE,
     height: WINDOW_SIZE,
-    // transparent — camera shows through
   },
   overlayBottom: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.65)',
+    backgroundColor: 'rgba(0,0,0,0.60)',
     alignItems: 'center',
-    justifyContent: 'flex-start',
-    paddingTop: 24,
+    paddingTop: 20,
+    paddingHorizontal: 24,
   },
   hintText: {
     color: '#fff',
     fontSize: 15,
     letterSpacing: 0.3,
+    marginBottom: 12,
   },
 
-  // ── corner decorations ────────────────────────────────────────────────────
+  // location pill shown below the hint
+  locationPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(0,200,83,0.5)',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    maxWidth: '90%',
+  },
+  locationIcon: {
+    fontSize: 14,
+    marginRight: 6,
+  },
+  locationText: {
+    color: '#fff',
+    fontSize: 13,
+    flexShrink: 1,
+  },
+  locationSpinner: {
+    marginLeft: 8,
+  },
+
+  // corners
   corner: {
     position: 'absolute',
     width: CORNER_SIZE,
@@ -253,29 +373,25 @@ const styles = StyleSheet.create({
     borderColor: CORNER_COLOR,
   },
   cornerTL: {
-    top: 0,
-    left: 0,
+    top: 0, left: 0,
     borderTopWidth: CORNER_THICKNESS,
     borderLeftWidth: CORNER_THICKNESS,
     borderTopLeftRadius: 4,
   },
   cornerTR: {
-    top: 0,
-    right: 0,
+    top: 0, right: 0,
     borderTopWidth: CORNER_THICKNESS,
     borderRightWidth: CORNER_THICKNESS,
     borderTopRightRadius: 4,
   },
   cornerBL: {
-    bottom: 0,
-    left: 0,
+    bottom: 0, left: 0,
     borderBottomWidth: CORNER_THICKNESS,
     borderLeftWidth: CORNER_THICKNESS,
     borderBottomLeftRadius: 4,
   },
   cornerBR: {
-    bottom: 0,
-    right: 0,
+    bottom: 0, right: 0,
     borderBottomWidth: CORNER_THICKNESS,
     borderRightWidth: CORNER_THICKNESS,
     borderBottomRightRadius: 4,

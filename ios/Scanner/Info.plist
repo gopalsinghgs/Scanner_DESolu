@@ -37,7 +37,9 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Scanner needs access to your camera to scan QR codes. Point your camera at a QR code and the link will open inside the app.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string></string>
+	<string>Scanner uses your location to tag each QR code scan with where it was scanned.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Scanner uses your location to tag each QR code scan with where it was scanned.</string>
 	<key>RCTNewArchEnabled</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
