@@ -1,23 +1,31 @@
 /**
  * App.js
  *
- * QR Code Scanner + In-App WebView + Location tagging.
+ * Root component — manual screen state machine (no navigation library).
  *
- * Flow:
- *   Home
- *     → Scanner  (camera + GPS running simultaneously)
- *         → scanned value + location snapshot
- *              ├─ http/https or bare domain  → WebViewScreen (in-app browser)
- *              └─ plain text                → ResultScreen (shows value + location)
+ * Screens / flow:
+ *
+ *   home
+ *     ├─ "Scan QR Code"          → scanner          (camera only)
+ *     └─ "Scan QR by Location"   → location-scanner (camera + GPS radius)
+ *
+ *   scanner / location-scanner
+ *     └─ QR scanned (value + location)
+ *           ├─ value looks like a URL   → browser
+ *           └─ plain text              → result
+ *
+ *   browser   → close → home
+ *   result    → scan again → scanner  |  open as link → browser  |  back → home
  */
 
 import React, {useCallback, useState} from 'react';
 import {StatusBar} from 'react-native';
 
-import HomeScreen from './src/screens/HomeScreen';
-import ScannerScreen from './src/screens/ScannerScreen';
-import WebViewScreen from './src/screens/WebViewScreen';
-import ResultScreen from './src/screens/ResultScreen';
+import HomeScreen          from './src/screens/HomeScreen';
+import ScannerScreen       from './src/screens/ScannerScreen';
+import LocationScannerScreen from './src/screens/LocationScannerScreen';
+import WebViewScreen       from './src/screens/WebViewScreen';
+import ResultScreen        from './src/screens/ResultScreen';
 
 /** Normalise any bare value into a proper https:// URL, or return null. */
 const toURL = value => {
@@ -35,12 +43,14 @@ const toURL = value => {
 };
 
 const App = () => {
-  const [screen, setScreen] = useState('home'); // 'home'|'scanner'|'browser'|'result'
-  const [scannedValue, setScannedValue] = useState(null);
-  const [scannedLocation, setScannedLocation] = useState(null); // { latitude, longitude, accuracy, address }
-  const [openURL, setOpenURL] = useState(null);
+  // 'home' | 'scanner' | 'location-scanner' | 'browser' | 'result'
+  const [screen, setScreen] = useState('home');
+  const [scannedValue,    setScannedValue]    = useState(null);
+  const [scannedLocation, setScannedLocation] = useState(null);
+  const [openURL,         setOpenURL]         = useState(null);
 
-  // ── navigation ────────────────────────────────────────────────────────────
+  // ── navigation helpers ────────────────────────────────────────────────────
+
   const goHome = useCallback(() => {
     setScreen('home');
     setScannedValue(null);
@@ -48,6 +58,7 @@ const App = () => {
     setOpenURL(null);
   }, []);
 
+  /** Plain QR scan — no location restriction */
   const startScan = useCallback(() => {
     setScannedValue(null);
     setScannedLocation(null);
@@ -55,12 +66,20 @@ const App = () => {
     setScreen('scanner');
   }, []);
 
+  /** Location-based QR scan — camera unlocks only when inside the allowed radius */
+  const startLocationScan = useCallback(() => {
+    setScannedValue(null);
+    setScannedLocation(null);
+    setOpenURL(null);
+    setScreen('location-scanner');
+  }, []);
+
   /**
-   * Called by ScannerScreen with the decoded QR value AND the location
-   * snapshot at the moment of scanning.
+   * Called by both ScannerScreen and LocationScannerScreen when a QR code
+   * has been successfully decoded.
    *
-   * @param {string} value        - decoded QR string
-   * @param {object|null} location - { latitude, longitude, accuracy, address }
+   * @param {string}      value    decoded QR string
+   * @param {object|null} location { latitude, longitude, accuracy, address }
    */
   const handleScanned = useCallback((value, location) => {
     setScannedValue(value);
@@ -75,7 +94,7 @@ const App = () => {
     }
   }, []);
 
-  // From ResultScreen: open the raw text as a link
+  /** From ResultScreen: treat the raw text as a URL and open it in the browser */
   const openScannedAsLink = useCallback(() => {
     const url = toURL(scannedValue);
     if (url) {
@@ -87,18 +106,34 @@ const App = () => {
   // ── render ────────────────────────────────────────────────────────────────
   return (
     <>
-      <StatusBar barStyle="light-content" backgroundColor="#121212" />
+      <StatusBar barStyle="light-content" backgroundColor="#0d0d18" />
 
       {screen === 'home' && (
-        <HomeScreen onStartScan={startScan} />
+        <HomeScreen
+          onStartScan={startScan}
+          onStartLocationScan={startLocationScan}
+        />
       )}
 
       {screen === 'scanner' && (
-        <ScannerScreen onScanned={handleScanned} />
+        <ScannerScreen
+          onScanned={handleScanned}
+          onBack={goHome}
+        />
+      )}
+
+      {screen === 'location-scanner' && (
+        <LocationScannerScreen
+          onScanned={handleScanned}
+          onBack={goHome}
+        />
       )}
 
       {screen === 'browser' && openURL && (
-        <WebViewScreen url={openURL} onClose={goHome} />
+        <WebViewScreen
+          url={openURL}
+          onClose={goHome}
+        />
       )}
 
       {screen === 'result' && (
@@ -107,6 +142,7 @@ const App = () => {
           location={scannedLocation}
           onOpenAsLink={openScannedAsLink}
           onScanAgain={startScan}
+          onBack={goHome}
         />
       )}
     </>

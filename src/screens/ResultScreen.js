@@ -3,6 +3,13 @@
  *
  * Shown when the QR code doesn't contain a URL.
  * Displays the raw scanned text AND the location where it was scanned.
+ *
+ * Props
+ *   value        — decoded QR string
+ *   location     — { latitude, longitude, accuracy, address } | null
+ *   onOpenAsLink — open the value as a URL in the browser
+ *   onScanAgain  — go back to the plain scanner
+ *   onBack       — go back to the HomeScreen
  */
 
 import React, {useCallback} from 'react';
@@ -18,7 +25,7 @@ import {
 } from 'react-native';
 import Clipboard from '@react-native-clipboard/clipboard';
 
-const ResultScreen = ({value, location, onOpenAsLink, onScanAgain}) => {
+const ResultScreen = ({value, location, onOpenAsLink, onScanAgain, onBack}) => {
   const copyToClipboard = useCallback(() => {
     Clipboard.setString(value);
     if (Platform.OS === 'android') {
@@ -91,6 +98,13 @@ const ResultScreen = ({value, location, onOpenAsLink, onScanAgain}) => {
         <TouchableOpacity style={styles.scanAgainBtn} onPress={onScanAgain}>
           <Text style={styles.scanAgainBtnText}>📷  Scan Another</Text>
         </TouchableOpacity>
+
+        {/* Home */}
+        {onBack && (
+          <TouchableOpacity style={styles.homeBtn} onPress={onBack}>
+            <Text style={styles.homeBtnText}>⌂  Go to Home</Text>
+          </TouchableOpacity>
+        )}
       </View>
     </SafeAreaView>
   );
@@ -182,6 +196,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   scanAgainBtnText: {color: '#aaa', fontSize: 15, fontWeight: '500'},
+
+  homeBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: 32,
+    width: '100%',
+    alignItems: 'center',
+  },
+  homeBtnText: {color: '#555577', fontSize: 14},
 });
 
 export default ResultScreen;
