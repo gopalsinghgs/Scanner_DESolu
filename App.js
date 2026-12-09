@@ -3,98 +3,137 @@
  *
  * Root component — manual screen state machine (no navigation library).
  *
- * Screens / flow:
+ * ─────────────────────────────────────────────────────────────────────────────
+ * COMPLETE FLOW
+ * ─────────────────────────────────────────────────────────────────────────────
  *
- *   home
- *     ├─ "Scan QR Code"          → scanner          (camera only)
- *     └─ "Scan QR by Location"   → location-scanner (camera + GPS radius)
+ *   splash  ──(3s)──► map
  *
- *   scanner / location-scanner
- *     └─ QR scanned (value + location)
- *           ├─ value looks like a URL   → browser
- *           └─ plain text              → result
+ *   map  ──(Scan QR Code)──► location-scanner
  *
- *   browser   → close → home
- *   result    → scan again → scanner  |  open as link → browser  |  back → home
+ *   location-scanner
+ *     ├─ Step 1: camera permission card
+ *     ├─ Step 2: location permission card
+ *     ├─ Camera live + GPS active
+ *     └─ QR scanned → cross-verify user GPS vs QR GPS (Google Distance Matrix)
+ *           ✅ inside radius  → browser  (WebView opens QR's URL)
+ *           ❌ outside radius → map      (shows "last scanned QR zone" card)
+ *           plain text        → result
+ *
+ *   browser  ──(close)──► map
+ *   result   ──(scan again)──► location-scanner  |  ──(back)──► map
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * lastScannedQR shape (passed to MapScreen so the map card updates):
+ * {
+ *   url:            string,
+ *   locationName:   string,
+ *   distanceText:   string,   e.g. "1.2 km"
+ *   distanceSource: 'google'|'haversine',
+ *   status:         'SUCCESS'|'OUTSIDE'|'UNCERTAIN'|'RETRY'|'MOCKED'|'GPS_ERROR',
+ * }
+ * ─────────────────────────────────────────────────────────────────────────────
  */
 
 import React, {useCallback, useState} from 'react';
 import {StatusBar} from 'react-native';
 
-import HomeScreen          from './src/screens/HomeScreen';
-import ScannerScreen       from './src/screens/ScannerScreen';
+import SplashScreen          from './src/screens/SplashScreen';
+import MapScreen             from './src/screens/MapScreen';
 import LocationScannerScreen from './src/screens/LocationScannerScreen';
-import WebViewScreen       from './src/screens/WebViewScreen';
-import ResultScreen        from './src/screens/ResultScreen';
+import WebViewScreen         from './src/screens/WebViewScreen';
+import ResultScreen          from './src/screens/ResultScreen';
 
-/** Normalise any bare value into a proper https:// URL, or return null. */
+/** Normalise any bare value into a proper https:// URL, or null. */
 const toURL = value => {
   const trimmed = (value || '').trim();
-  if (!trimmed) {
-    return null;
-  }
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-  if (/^[\w-]+(\.[\w-]+)+/.test(trimmed)) {
-    return `https://${trimmed}`;
-  }
+  if (!trimmed) {return null;}
+  if (/^https?:\/\//i.test(trimmed)) {return trimmed;}
+  if (/^[\w-]+(\.[\w-]+)+/.test(trimmed)) {return `https://${trimmed}`;}
   return null;
 };
 
 const App = () => {
-  // 'home' | 'scanner' | 'location-scanner' | 'browser' | 'result'
-  const [screen, setScreen] = useState('home');
+  // ── Screen state ──────────────────────────────────────────────────────────
+  // 'splash' | 'map' | 'location-scanner' | 'browser' | 'result'
+  const [screen, setScreen] = useState('splash');
+
+  // ── Shared data ───────────────────────────────────────────────────────────
   const [scannedValue,    setScannedValue]    = useState(null);
   const [scannedLocation, setScannedLocation] = useState(null);
   const [openURL,         setOpenURL]         = useState(null);
+  const [userLocation,    setUserLocation]    = useState(null);
 
-  // ── navigation helpers ────────────────────────────────────────────────────
+  /**
+   * lastScannedQR — shown in the MapScreen "last scanned zone" card.
+   * Updated after every scan attempt (success or failure).
+   */
+  const [lastScannedQR, setLastScannedQR] = useState(null);
 
-  const goHome = useCallback(() => {
-    setScreen('home');
-    setScannedValue(null);
-    setScannedLocation(null);
-    setOpenURL(null);
+  // ── Navigation helpers ────────────────────────────────────────────────────
+
+  const handleSplashFinish = useCallback(() => {
+    setScreen('map');
   }, []);
 
-  /** Plain QR scan — no location restriction */
-  const startScan = useCallback(() => {
-    setScannedValue(null);
-    setScannedLocation(null);
-    setOpenURL(null);
-    setScreen('scanner');
-  }, []);
-
-  /** Location-based QR scan — camera unlocks only when inside the allowed radius */
-  const startLocationScan = useCallback(() => {
+  const goToScanner = useCallback(() => {
     setScannedValue(null);
     setScannedLocation(null);
     setOpenURL(null);
     setScreen('location-scanner');
   }, []);
 
-  /**
-   * Called by both ScannerScreen and LocationScannerScreen when a QR code
-   * has been successfully decoded.
-   *
-   * @param {string}      value    decoded QR string
-   * @param {object|null} location { latitude, longitude, accuracy, address }
-   */
-  const handleScanned = useCallback((value, location) => {
-    setScannedValue(value);
-    setScannedLocation(location || null);
-
-    const url = toURL(value);
-    if (url) {
-      setOpenURL(url);
-      setScreen('browser');
-    } else {
-      setScreen('result');
-    }
+  const goToMap = useCallback(() => {
+    setScreen('map');
+    setScannedValue(null);
+    setScannedLocation(null);
+    setOpenURL(null);
   }, []);
 
-  /** From ResultScreen: treat the raw text as a URL and open it in the browser */
+  /**
+   * Called by LocationScannerScreen when a QR scan attempt is finished.
+   *
+   * On SUCCESS the value is a URL — we navigate to the WebView.
+   * On plain-text QR — we navigate to ResultScreen.
+   *
+   * We also save enough info to populate the MapScreen "last scan" card.
+   *
+   * @param {string}      value     decoded QR string / URL
+   * @param {object|null} location  { latitude, longitude, accuracy, address }
+   * @param {object}      [scanMeta] optional — { locationName, distanceText,
+   *                                              distanceSource, status }
+   */
+  const handleScanned = useCallback(
+    (value, location, scanMeta) => {
+      setScannedValue(value);
+      setScannedLocation(location || null);
+
+      if (location) {
+        setUserLocation(location);
+      }
+
+      // Update the MapScreen zone card
+      if (scanMeta || value) {
+        setLastScannedQR({
+          url: toURL(value) || value,
+          locationName: scanMeta?.locationName || 'QR Location',
+          distanceText: scanMeta?.distanceText || null,
+          distanceSource: scanMeta?.distanceSource || 'haversine',
+          status: scanMeta?.status || 'SUCCESS',
+        });
+      }
+
+      const url = toURL(value);
+      if (url) {
+        setOpenURL(url);
+        setScreen('browser');
+      } else {
+        setScreen('result');
+      }
+    },
+    [],
+  );
+
   const openScannedAsLink = useCallback(() => {
     const url = toURL(scannedValue);
     if (url) {
@@ -103,36 +142,34 @@ const App = () => {
     }
   }, [scannedValue]);
 
-  // ── render ────────────────────────────────────────────────────────────────
+  // ── Render ────────────────────────────────────────────────────────────────
   return (
     <>
-      <StatusBar barStyle="light-content" backgroundColor="#0d0d18" />
+      <StatusBar barStyle="light-content" backgroundColor="#060614" />
 
-      {screen === 'home' && (
-        <HomeScreen
-          onStartScan={startScan}
-          onStartLocationScan={startLocationScan}
-        />
+      {screen === 'splash' && (
+        <SplashScreen onFinish={handleSplashFinish} />
       )}
 
-      {screen === 'scanner' && (
-        <ScannerScreen
-          onScanned={handleScanned}
-          onBack={goHome}
+      {screen === 'map' && (
+        <MapScreen
+          onScanPress={goToScanner}
+          userLocation={userLocation}
+          lastScannedQR={lastScannedQR}
         />
       )}
 
       {screen === 'location-scanner' && (
         <LocationScannerScreen
           onScanned={handleScanned}
-          onBack={goHome}
+          onBack={goToMap}
         />
       )}
 
       {screen === 'browser' && openURL && (
         <WebViewScreen
           url={openURL}
-          onClose={goHome}
+          onClose={goToMap}
         />
       )}
 
@@ -141,8 +178,8 @@ const App = () => {
           value={scannedValue}
           location={scannedLocation}
           onOpenAsLink={openScannedAsLink}
-          onScanAgain={startScan}
-          onBack={goHome}
+          onScanAgain={goToScanner}
+          onBack={goToMap}
         />
       )}
     </>

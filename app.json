@@ -2,3 +2,23 @@
   "name": "Scanner",
   "displayName": "Scanner"
 }
+
+/*
+
+    map open 
+
+map zoom in zoom out 
+
+with area 
+
+before QR code there will be a master 
+
+if a user can scan a QR 
+
+create a link where can map a location 
+
+user can verify a cordinate related to a location based to a QR location 
+as like means that if a user can set a barcode at home if a it can near a place of that barcode area it can show a link or we say that it can open a location and another thing that is if a user can outside a area it can reciverd a message so 
+1 . cerate a Map UI 
+2 . and then PhonePay example by a user home wall touch 
+*/

@@ -23,6 +23,10 @@
 import {PermissionsAndroid, Platform} from 'react-native';
 import Geolocation, {PositionError} from 'react-native-geolocation-service';
 import {haversineDistance} from './haversine';
+import {googleReverseGeocode} from '../config/googleApi';
+
+// Re-export geocode so callers use Google when key is set, Nominatim as fallback
+export {googleReverseGeocode as reverseGeocode};
 
 // ── Tuning constants (adjust after real-device testing) ───────────────────────
 export const LOCATION_CONFIG = {
