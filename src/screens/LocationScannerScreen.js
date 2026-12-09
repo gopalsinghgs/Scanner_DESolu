@@ -1,53 +1,43 @@
 /**
  * LocationScannerScreen.js
  *
- * Location-gated QR scanner — powered by react-native-geolocation-service
- * and cross-verified using the Google Distance Matrix API.
+ * Location-gated QR scanner — validates that the user is INSIDE the
+ * polygon zone saved in CoordinatePickerScreen before opening the QR URL.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * COMPLETE FLOW
+ * FLOW
  * ─────────────────────────────────────────────────────────────────────────────
  *
- *  Step 1 → Camera permission card    (shown to user, tap "Allow Camera")
- *  Step 2 → Location permission card  (shown to user, tap "Allow Location & GPS")
+ *  Step 1 → Camera permission card
+ *  Step 2 → Location permission card
  *  Step 3 → GPS starts + camera goes live
  *  Step 4 → User scans a QR code
- *              ├─ Parse QR (URL + GPS coordinates from QR data itself)
- *              ├─ Take a fresh accurate GPS fix (react-native-geolocation-service)
- *              ├─ CROSS-VERIFY:
- *              │     Source 1: Google Distance Matrix API
- *              │               → computes real distance (metres) between
- *              │                 user GPS coords and QR registered coords
- *              │     Source 2: Haversine formula (pure JS fallback if API fails)
- *              │
- *              │     ✅ distance ≤ allowedRadius  → SUCCESS → open URL in WebView
- *              │     ❌ distance > allowedRadius  → OUTSIDE → show detailed screen
- *              │     ⚠️  near boundary            → UNCERTAIN
- *              │     📡 GPS too imprecise         → RETRY
- *              └─ QR has no location → open URL directly in WebView
+ *              ├─ Parse QR value
+ *              ├─ Take a fresh accurate GPS fix
+ *              ├─ Reverse-geocode the user's position (FULL address)
+ *              ├─ POLYGON CHECK:
+ *              │     isPointInPolygon(userLat, userLon, zoneCoordinates)?
+ *              │        ✅  YES → SUCCESS → open URL in WebView
+ *              │        ❌  NO  → OUTSIDE → show detailed rejection screen
+ *              └─ QR has no URL → plain text result
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * QR CODE FORMATS SUPPORTED
+ * SUPPORTED QR FORMATS
  * ─────────────────────────────────────────────────────────────────────────────
  *
- *  JSON:
- *    {"url":"https://...","location":{"latitude":28.6,"longitude":77.2,"allowedRadius":200,"name":"Office"}}
- *
- *  URL with query params:
- *    https://site.com?lat=28.6&lon=77.2&radius=200&name=Office
- *
- *  Plain URL (no location check — opens straight away):
- *    https://site.com
+ *  JSON:  {"url":"https://...","location":{...}}
+ *  URL with params: https://site.com?lat=28.6&lon=77.2&radius=200
+ *  Plain URL: https://site.com
  *
  * Props
- *   onScanned(value, location) — success → App.js routes to WebView
- *   onBack()                   — return to MapScreen
+ *   onScanned(value, location, scanMeta) — success callback
+ *   onBack()                             — return to MapScreen
+ *   zoneJSON                             — zone config JSON string
  */
 
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
-  Image,
   Linking,
   PermissionsAndroid,
   Platform,
@@ -67,17 +57,17 @@ import {
   geoErrorMessage,
   isLocationOff,
   requestLocationPermission,
-  validateLocation,
 } from '../utils/location';
 import {
   GOOGLE_API_KEY,
-  buildVerificationMapUrl,
   googleReverseGeocode,
   googleDistanceBetween,
 } from '../config/googleApi';
 import {parseQRCode} from '../utils/qrParser';
+import {isPointInPolygon, polygonCentroid} from '../utils/polygonValidator';
+import {haversineDistance} from '../utils/haversine';
 
-// ── Camera permission (asked once) ───────────────────────────────────────────
+// ── Camera permission ─────────────────────────────────────────────────────────
 async function requestCameraPermission() {
   if (Platform.OS !== 'android') {return 'granted';}
   try {
@@ -89,8 +79,7 @@ async function requestCameraPermission() {
       PermissionsAndroid.PERMISSIONS.CAMERA,
       {
         title: 'Camera Permission Required',
-        message:
-          'QR Scanner needs your camera to scan QR codes.\n\nTap "Allow Camera" to continue.',
+        message: 'QR Scanner needs your camera to scan QR codes.',
         buttonPositive: 'Allow Camera',
         buttonNegative: 'Deny',
       },
@@ -101,15 +90,46 @@ async function requestCameraPermission() {
   }
 }
 
-// ── Compass direction helper ──────────────────────────────────────────────────
-function compassDirection(uLat, uLon, qLat, qLon) {
-  const angle =
-    (Math.atan2(qLon - uLon, qLat - uLat) * 180) / Math.PI;
-  const dirs = [
-    'North', 'North-East', 'East', 'South-East',
-    'South', 'South-West', 'West', 'North-West', 'North',
-  ];
-  return dirs[Math.round(((angle + 360) % 360) / 45)];
+// ── Full-address reverse geocoder ─────────────────────────────────────────────
+async function fullAddressLookup(lat, lon) {
+  // Try Google first
+  const googleAddr = await googleReverseGeocode(lat, lon);
+  if (googleAddr && googleAddr.length > 15) {
+    return googleAddr;
+  }
+  // Fallback to Nominatim with full detail
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse` +
+        `?format=json&lat=${lat}&lon=${lon}&zoom=18&addressdetails=1`,
+      {
+        headers: {
+          'User-Agent': 'QRScannerApp/1.0',
+          'Accept-Language': 'en',
+        },
+      },
+    );
+    if (!res.ok) {return `${lat.toFixed(5)}, ${lon.toFixed(5)}`;}
+    const data = await res.json();
+    const a = data.address || {};
+    const parts = [
+      a.house_number && a.road
+        ? `${a.house_number}, ${a.road}`
+        : a.road || a.pedestrian || a.footway,
+      a.neighbourhood || a.suburb || a.quarter,
+      a.city_district,
+      a.city || a.town || a.village || a.hamlet || a.county,
+      a.state_district,
+      a.state,
+      a.postcode,
+      a.country,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    return parts || data.display_name || `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+  } catch {
+    return `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+  }
 }
 
 // ── UI state machine ──────────────────────────────────────────────────────────
@@ -126,9 +146,11 @@ const STATE = {
   OUTSIDE: 'outside',
 };
 
-// ─── Component ────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Component
+// ─────────────────────────────────────────────────────────────────────────────
 
-const LocationScannerScreen = ({onScanned, onBack}) => {
+const LocationScannerScreen = ({onScanned, onBack, zoneJSON}) => {
   const [uiState, setUiState] = useState(STATE.ASK_CAMERA);
   const [userLocation, setUserLocation] = useState(null);
   const [outsideInfo, setOutsideInfo] = useState(null);
@@ -136,7 +158,26 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
 
   const scanLock = useRef(false);
   const watchIdRef = useRef(null);
-  const pendingQRRef = useRef(null);
+
+  // Parse zone coordinates from JSON once
+  const zoneCoords = useMemo(() => {
+    try {
+      const parsed = JSON.parse(zoneJSON || '{}');
+      const list = parsed.coordinates || [];
+      if (list.length >= 8) {
+        return list.map(c => ({latitude: c.latitude, longitude: c.longitude}));
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, [zoneJSON]);
+
+  // Zone centroid — used for distance display when outside
+  const zoneCentroid = useMemo(
+    () => (zoneCoords ? polygonCentroid(zoneCoords) : null),
+    [zoneCoords],
+  );
 
   const openSettings = useCallback(() => {
     Platform.OS === 'ios'
@@ -153,17 +194,13 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
     };
   }, []);
 
-  // ── Step 1: Allow Camera ─────────────────────────────────────────────────
+  // ── Step 1: Allow Camera ──────────────────────────────────────────────────
   const handleAllowCamera = useCallback(async () => {
     const result = await requestCameraPermission();
-    if (result === 'granted') {
-      setUiState(STATE.ASK_LOCATION);
-    } else {
-      setUiState(STATE.CAMERA_DENIED);
-    }
+    setUiState(result === 'granted' ? STATE.ASK_LOCATION : STATE.CAMERA_DENIED);
   }, []);
 
-  // ── Step 2: Allow Location + start GPS ──────────────────────────────────
+  // ── Step 2: Allow Location + start GPS ───────────────────────────────────
   const handleAllowLocation = useCallback(async () => {
     const result = await requestLocationPermission();
     if (result === 'denied') {
@@ -178,7 +215,7 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
     startGPS();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Start GPS watch ─────────────────────────────────────────────────────
+  // ── Start GPS watch ──────────────────────────────────────────────────────
   const startGPS = useCallback(() => {
     let gotFirstAddress = false;
 
@@ -188,7 +225,7 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
         let address = null;
         if (!gotFirstAddress) {
           gotFirstAddress = true;
-          address = await googleReverseGeocode(latitude, longitude);
+          address = await fullAddressLookup(latitude, longitude);
         }
         setUserLocation(prev => ({
           latitude,
@@ -216,7 +253,7 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
     );
   }, []);
 
-  // ── QR scan: parse → GPS → Google verify → open or reject ───────────────
+  // ── QR scan: parse → GPS → polygon check → open or reject ───────────────
   const handleReadCode = useCallback(
     async event => {
       const rawValue =
@@ -227,24 +264,29 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
 
       const qrParsed = parseQRCode(rawValue);
 
-      // No parseable URL → plain text
+      // No parseable URL → plain text result
       if (!qrParsed) {
         onScanned(rawValue, userLocation);
         return;
       }
-      // URL but no location → open directly
-      if (!qrParsed.location) {
-        onScanned(qrParsed.url, userLocation);
+
+      // URL but no zone defined → open directly
+      if (!zoneCoords) {
+        onScanned(qrParsed.url, userLocation, {
+          locationName: 'No Zone',
+          distanceText: 'N/A',
+          distanceSource: 'polygon',
+          status: 'SUCCESS',
+        });
         return;
       }
 
-      // URL + location → verify coordinates
-      pendingQRRef.current = qrParsed;
+      // ── Zone check mode ──────────────────────────────────────────────────
       setUiState(STATE.VALIDATING);
       setValidatingStep('Getting your GPS location…');
 
       try {
-        // ── 1. Get accurate GPS fix ────────────────────────────────────────
+        // 1. Get accurate GPS fix
         const gpsResult = await getAccurateLocation({
           retryAttempts: LOCATION_CONFIG.retryAttempts,
           retryDelay: LOCATION_CONFIG.retryDelay,
@@ -254,71 +296,66 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
           setOutsideInfo({
             status: 'MOCKED',
             qrParsed,
-            reason: 'Mock (fake) GPS detected. Disable fake-location apps and try again.',
-            verifiedBy: 'anti-spoof',
+            reason:
+              'Mock (fake) GPS detected. Disable fake-location apps and try again.',
           });
           setUiState(STATE.OUTSIDE);
           return;
         }
- 
+
         const {latitude, longitude, accuracy} = gpsResult.position.coords;
 
-        // ── 2. Reverse geocode the user's location ─────────────────────────
-        setValidatingStep('Getting your address…');
-        const address = await googleReverseGeocode(latitude, longitude);
+        // 2. Full address lookup
+        setValidatingStep('Getting your full address…');
+        const address = await fullAddressLookup(latitude, longitude);
         setUserLocation({latitude, longitude, accuracy, address});
 
-        // ── 3. CROSS-VERIFY via Google Distance Matrix API ────────────────
-        setValidatingStep('Cross-verifying with Google…');
-        const qrLoc = qrParsed.location;
+        // 3. POLYGON CHECK — primary validation
+        setValidatingStep('Checking zone coordinates…');
+        const insidePolygon = isPointInPolygon(latitude, longitude, zoneCoords);
 
-        const {distanceMetres, source, distanceText} =
-          await googleDistanceBetween(
+        // 4. Distance to zone centroid (for display purposes only)
+        let distanceMetres = 0;
+        let distanceText = '';
+        let distanceSource = 'haversine';
+        if (zoneCentroid) {
+          const hDist = haversineDistance(
             latitude,
             longitude,
-            qrLoc.latitude,
-            qrLoc.longitude,
+            zoneCentroid.latitude,
+            zoneCentroid.longitude,
           );
+          // Try Google Distance Matrix for accuracy
+          const googleResult = await googleDistanceBetween(
+            latitude,
+            longitude,
+            zoneCentroid.latitude,
+            zoneCentroid.longitude,
+          );
+          distanceMetres = googleResult.distanceMetres;
+          distanceText = googleResult.distanceText;
+          distanceSource = googleResult.source;
+          void hDist; // suppress unused var warning
+        }
 
-        // ── 4. Validate the distance ───────────────────────────────────────
-        const verdict = validateLocation(
-          distanceMetres,
-          accuracy,
-          qrLoc.allowedRadius,
-        );
-
-        // ── 5. Build verification map URL (shows user + QR pins) ──────────
-        const verificationMapUrl =
-          GOOGLE_API_KEY && GOOGLE_API_KEY !== 'YOUR_GOOGLE_API_KEY_HERE'
-            ? buildVerificationMapUrl(
-                latitude,
-                longitude,
-                qrLoc.latitude,
-                qrLoc.longitude,
-              )
-            : null;
-
-        // ── 6. SUCCESS → open URL in WebView ──────────────────────────────
-        if (verdict.status === 'SUCCESS') {
+        // 5. SUCCESS — user is inside the polygon
+        if (insidePolygon) {
           onScanned(
             qrParsed.url,
             {latitude, longitude, accuracy, address},
             {
-              locationName: qrLoc.name,
+              locationName: 'Zone Verified',
               distanceText,
-              distanceSource: source,
+              distanceSource,
               status: 'SUCCESS',
             },
           );
           return;
         }
 
-        // ── 7. OUTSIDE / UNCERTAIN / RETRY → rejection screen ─────────────
-        const metersToGo = Math.max(0, Math.round(distanceMetres - qrLoc.allowedRadius));
-        const direction = compassDirection(latitude, longitude, qrLoc.latitude, qrLoc.longitude);
-
+        // 6. OUTSIDE — user is not in the polygon
         setOutsideInfo({
-          status: verdict.status,
+          status: 'OUTSIDE',
           qrParsed,
           userLat: latitude,
           userLon: longitude,
@@ -326,11 +363,12 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
           userAccuracy: Math.round(accuracy),
           distanceMetres: Math.round(distanceMetres),
           distanceText,
-          distanceSource: source,
-          metersToGo,
-          direction,
-          reason: verdict.message,
-          verificationMapUrl,
+          distanceSource,
+          reason:
+            'Your GPS position is outside the defined zone polygon. ' +
+            'You must be physically within the zone to scan this QR code.',
+          zoneCoords,
+          coordinateCount: zoneCoords.length,
         });
         setUiState(STATE.OUTSIDE);
       } catch (error) {
@@ -342,12 +380,11 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
         setUiState(STATE.OUTSIDE);
       }
     },
-    [onScanned, userLocation],
+    [onScanned, userLocation, zoneCoords, zoneCentroid],
   );
 
   const handleRetry = useCallback(() => {
     scanLock.current = false;
-    pendingQRRef.current = null;
     setOutsideInfo(null);
     setValidatingStep('');
     setUiState(STATE.READY);
@@ -357,7 +394,7 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
   //  RENDER
   // ══════════════════════════════════════════════════════════════════════════
 
-  // ── Step 1: Camera permission card ───────────────────────────────────────
+  // Step 1: Camera permission
   if (uiState === STATE.ASK_CAMERA) {
     return (
       <View style={styles.permCard}>
@@ -369,7 +406,7 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
         <Text style={styles.permTitle}>Allow Camera Access</Text>
         <Text style={styles.permDesc}>
           The camera is needed to scan QR codes.{'\n'}
-          Tap the button below and select "Allow".
+          Tap "Allow Camera" to continue.
         </Text>
         {[
           'Scan QR codes instantly',
@@ -387,13 +424,12 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
           <Text style={styles.permBtnText}>Allow Camera →</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.ghostBtn} onPress={onBack}>
-          <Text style={styles.ghostBtnText}>← Back to Map</Text>
+          <Text style={styles.ghostBtnText}>← Back</Text>
         </TouchableOpacity>
       </View>
     );
   }
 
-  // ── Camera denied ─────────────────────────────────────────────────────────
   if (uiState === STATE.CAMERA_DENIED) {
     return (
       <View style={styles.permCard}>
@@ -407,13 +443,13 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
           <Text style={styles.permBtnText}>Open Settings</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.ghostBtn} onPress={onBack}>
-          <Text style={styles.ghostBtnText}>← Back to Map</Text>
+          <Text style={styles.ghostBtnText}>← Back</Text>
         </TouchableOpacity>
       </View>
     );
   }
 
-  // ── Step 2: Location permission card ─────────────────────────────────────
+  // Step 2: Location permission
   if (uiState === STATE.ASK_LOCATION) {
     return (
       <View style={styles.permCard}>
@@ -423,17 +459,16 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
         <Text style={[styles.permStep, styles.permStepBlue]}>STEP 2 OF 2</Text>
         <Text style={styles.permTitle}>Allow Location & GPS</Text>
         <Text style={styles.permDesc}>
-          Your GPS coordinates are compared against the QR code's registered
-          location using{' '}
-          <Text style={styles.permDescBold}>Google Distance Matrix API</Text>.
-          {'\n\n'}
-          The camera only unlocks the QR link if you are within the allowed
-          radius.
+          Your GPS coordinates will be checked against the{' '}
+          <Text style={styles.permDescBold}>
+            {zoneCoords ? zoneCoords.length : 0}-coordinate zone polygon
+          </Text>{' '}
+          you defined. The QR link opens only if you are inside the zone.
         </Text>
         {[
-          'Verify you are at the correct location',
-          'Cross-verified via Google Distance Matrix',
-          'Location used only during scan verification',
+          'Verify you are physically inside the zone',
+          'GPS check is instant — no network needed',
+          'Location only used during scan verification',
           'Nothing is stored or shared',
         ].map(f => (
           <View key={f} style={styles.featureRow}>
@@ -449,13 +484,12 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
           <Text style={styles.permBtnText}>Allow Location & Start GPS →</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.ghostBtn} onPress={onBack}>
-          <Text style={styles.ghostBtnText}>← Back to Map</Text>
+          <Text style={styles.ghostBtnText}>← Back</Text>
         </TouchableOpacity>
       </View>
     );
   }
 
-  // ── Location denied / GPS off ─────────────────────────────────────────────
   if (uiState === STATE.LOC_DENIED || uiState === STATE.GPS_OFF) {
     const isOff = uiState === STATE.GPS_OFF;
     return (
@@ -473,7 +507,7 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
           <Text style={styles.permBtnText}>Open Settings</Text>
         </TouchableOpacity>
         <TouchableOpacity style={styles.ghostBtn} onPress={onBack}>
-          <Text style={styles.ghostBtnText}>← Back to Map</Text>
+          <Text style={styles.ghostBtnText}>← Back</Text>
         </TouchableOpacity>
       </View>
     );
@@ -486,10 +520,10 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
         <Text style={styles.permTitle}>GPS Unavailable</Text>
         <Text style={styles.permDesc}>
           Could not get your location.{'\n'}
-          Move to open sky or outdoors and try again.
+          Move to open sky and try again.
         </Text>
         <TouchableOpacity style={styles.ghostBtn} onPress={onBack}>
-          <Text style={styles.ghostBtnText}>← Back to Map</Text>
+          <Text style={styles.ghostBtnText}>← Back</Text>
         </TouchableOpacity>
       </View>
     );
@@ -512,7 +546,7 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
     );
   }
 
-  // ── Validating ─────────────────────────────────────────────────────────────
+  // Validating
   if (uiState === STATE.VALIDATING) {
     return (
       <View style={styles.permCard}>
@@ -521,30 +555,45 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
         <Text style={styles.permTitle}>Verifying Location…</Text>
         <Text style={styles.validatingStep}>{validatingStep}</Text>
 
-        {/* Steps indicator */}
         <View style={styles.stepsWrap}>
           {[
-            {label: 'GPS fix', done: validatingStep.includes('address') || validatingStep.includes('Google')},
-            {label: 'Address lookup', done: validatingStep.includes('Google')},
-            {label: 'Google verification', done: false},
+            {
+              label: 'GPS fix',
+              done:
+                validatingStep.includes('address') ||
+                validatingStep.includes('zone'),
+            },
+            {
+              label: 'Full address lookup',
+              done: validatingStep.includes('zone'),
+            },
+            {label: 'Zone polygon check', done: false},
           ].map((step, i) => (
             <View key={i} style={styles.stepRow}>
-              <View style={[styles.stepDot, step.done ? styles.stepDotDone : null]}>
+              <View
+                style={[
+                  styles.stepDot,
+                  step.done ? styles.stepDotDone : null,
+                ]}>
                 {step.done ? (
                   <Text style={styles.stepDotText}>✓</Text>
                 ) : null}
               </View>
-              <Text style={[styles.stepLabel, step.done ? styles.stepLabelDone : null]}>
+              <Text
+                style={[
+                  styles.stepLabel,
+                  step.done ? styles.stepLabelDone : null,
+                ]}>
                 {step.label}
               </Text>
             </View>
           ))}
         </View>
 
-        {pendingQRRef.current?.location?.name ? (
+        {zoneCoords ? (
           <View style={styles.zonePill}>
             <Text style={styles.zonePillText}>
-              🎯 {pendingQRRef.current.location.name}
+              🗺️ {zoneCoords.length}-coordinate polygon zone active
             </Text>
           </View>
         ) : null}
@@ -555,31 +604,12 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
   // ── Outside range ─────────────────────────────────────────────────────────
   if (uiState === STATE.OUTSIDE) {
     const info = outsideInfo || {};
-    const qrLoc = info.qrParsed?.location;
-    const isMocked  = info.status === 'MOCKED';
-    const isGPSErr  = info.status === 'GPS_ERROR';
-    const isUncertain = info.status === 'UNCERTAIN';
-    const isRetry   = info.status === 'RETRY';
+    const isMocked = info.status === 'MOCKED';
+    const isGPSErr = info.status === 'GPS_ERROR';
     const isOutside = info.status === 'OUTSIDE';
 
     const fmtDist = d =>
       d >= 1000 ? `${(d / 1000).toFixed(2)} km` : `${d} m`;
-
-    // Contextual suggestion
-    let suggestion = '';
-    if (isRetry) {
-      suggestion = '💡 Move to open sky or near a window for a stronger GPS signal, then tap "Try Again".';
-    } else if (isUncertain) {
-      suggestion = `💡 You are at the edge of the zone (GPS ±${info.userAccuracy ?? '?'} m). Walk a little closer and try again.`;
-    } else if (isMocked || isGPSErr) {
-      suggestion = '';
-    } else if ((info.metersToGo ?? 0) < 50) {
-      suggestion = `💡 Only ${info.metersToGo} m away! Walk ${info.direction} to enter the zone.`;
-    } else if ((info.distanceMetres ?? 0) < 1000) {
-      suggestion = `💡 Walk approximately ${fmtDist(info.metersToGo ?? 0)} towards ${info.direction} to reach "${qrLoc?.name}".`;
-    } else {
-      suggestion = `💡 You are ${fmtDist(info.distanceMetres ?? 0)} from "${qrLoc?.name}". You need to travel to that location to scan this QR code.`;
-    }
 
     return (
       <ScrollView
@@ -587,9 +617,8 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
         showsVerticalScrollIndicator={false}>
         <StatusBar barStyle="light-content" backgroundColor="#060614" />
 
-        {/* Status icon */}
         <Text style={styles.bigIcon}>
-          {isMocked ? '🚨' : isGPSErr ? '⚠️' : isRetry ? '📡' : isUncertain ? '🟡' : '🔴'}
+          {isMocked ? '🚨' : isGPSErr ? '⚠️' : '🔴'}
         </Text>
 
         <Text style={styles.outsideTitle}>
@@ -597,35 +626,23 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
             ? 'Fake GPS Detected'
             : isGPSErr
             ? 'GPS Error'
-            : isRetry
-            ? 'GPS Signal Too Weak'
-            : isUncertain
-            ? 'Near Zone Boundary'
-            : 'You Are Outside the Scan Zone'}
+            : 'Outside the Zone'}
         </Text>
 
         <Text style={styles.outsideReason}>{info.reason}</Text>
 
-        {/* Zone name pill */}
-        {qrLoc?.name ? (
-          <View style={styles.zonePill}>
-            <Text style={styles.zonePillText}>📍 {qrLoc.name}</Text>
-          </View>
-        ) : null}
-
-        {/* Distance ring */}
-        {(isOutside || isUncertain) && typeof info.distanceMetres === 'number' && qrLoc ? (
+        {/* Distance to zone centroid */}
+        {isOutside && typeof info.distanceMetres === 'number' && (
           <View style={styles.distRingWrap}>
             <View style={styles.ringOuter}>
               <View style={styles.ringInner}>
                 <Text style={styles.ringDistValue}>
                   {info.distanceText || fmtDist(info.distanceMetres)}
                 </Text>
-                <Text style={styles.ringDistSub}>from zone</Text>
+                <Text style={styles.ringDistSub}>to zone centre</Text>
               </View>
             </View>
 
-            {/* Verification source badge */}
             <View style={styles.sourceBadge}>
               <Text style={styles.sourceBadgeText}>
                 {info.distanceSource === 'google'
@@ -634,14 +651,21 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
               </Text>
             </View>
 
-            {/* Detail rows */}
             <View style={styles.detailCard}>
               {[
-                {icon: '🎯', text: `Allowed radius: ${fmtDist(qrLoc.allowedRadius)}`},
-                {icon: '📏', text: `Move closer by: ${fmtDist(info.metersToGo ?? 0)}`},
-                info.direction && {icon: '🧭', text: `Direction: ${info.direction}`},
-                {icon: '📡', text: `GPS accuracy: ±${info.userAccuracy ?? '?'} m`},
-              ].filter(Boolean).map((row, i) => (
+                {
+                  icon: '🗺️',
+                  text: `Zone has ${info.coordinateCount ?? (zoneCoords?.length ?? '?')} coordinate pins`,
+                },
+                {
+                  icon: '📏',
+                  text: `Distance to zone centre: ${info.distanceText || fmtDist(info.distanceMetres)}`,
+                },
+                {
+                  icon: '📡',
+                  text: `GPS accuracy: ±${info.userAccuracy ?? '?'} m`,
+                },
+              ].map((row, i) => (
                 <View key={i} style={styles.detailRow}>
                   <Text style={styles.detailIcon}>{row.icon}</Text>
                   <Text style={styles.detailText}>{row.text}</Text>
@@ -649,37 +673,27 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
               ))}
             </View>
           </View>
-        ) : null}
+        )}
 
-        {/* Suggestion */}
-        {suggestion ? (
+        {/* Suggestion box */}
+        {isOutside && (
           <View style={styles.suggestionBox}>
-            <Text style={styles.suggestionText}>{suggestion}</Text>
+            <Text style={styles.suggestionText}>
+              💡 You must physically travel to and stand within the zone
+              defined by{' '}
+              {info.coordinateCount ?? zoneCoords?.length ?? '?'} coordinate
+              pins. Then scan the QR code again.
+            </Text>
           </View>
-        ) : null}
+        )}
 
-        {/* Google Maps Static verification map */}
-        {info.verificationMapUrl ? (
-          <View style={styles.verifyMapWrap}>
-            <Text style={styles.verifyMapLabel}>📍 YOUR LOCATION vs QR LOCATION</Text>
-            <Image
-              source={{uri: info.verificationMapUrl}}
-              style={styles.verifyMapImage}
-              resizeMode="cover"
-            />
-            <View style={styles.verifyMapLegend}>
-              <Text style={styles.verifyMapLegendU}>🔵 You (U)</Text>
-              <Text style={styles.verifyMapLegendQ}>🔴 QR Zone (Q)</Text>
-            </View>
-          </View>
-        ) : null}
-
-        {/* Your location card */}
+        {/* User location card */}
         {info.userLat ? (
           <View style={styles.locCard}>
             <Text style={styles.locCardLabel}>YOUR CURRENT LOCATION</Text>
-            <Text style={styles.locCardValue} numberOfLines={2}>
-              {info.userAddress || `${info.userLat.toFixed(5)}, ${info.userLon.toFixed(5)}`}
+            <Text style={styles.locCardValue} numberOfLines={3}>
+              {info.userAddress ||
+                `${info.userLat.toFixed(5)}, ${info.userLon.toFixed(5)}`}
             </Text>
             <Text style={styles.locCardCoords}>
               {info.userLat?.toFixed(6)}, {info.userLon?.toFixed(6)}
@@ -688,21 +702,21 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
           </View>
         ) : null}
 
-        {/* QR zone card */}
-        {qrLoc ? (
+        {/* Zone info card */}
+        {zoneCoords && (
           <View style={[styles.locCard, styles.locCardBlue]}>
             <Text style={[styles.locCardLabel, styles.locCardLabelBlue]}>
-              QR CODE REGISTERED LOCATION
+              REQUIRED ZONE
             </Text>
-            <Text style={styles.locCardValue}>{qrLoc.name}</Text>
+            <Text style={styles.locCardValue}>
+              {zoneCoords.length}-Coordinate Polygon Zone
+            </Text>
             <Text style={styles.locCardCoords}>
-              {qrLoc.latitude.toFixed(6)}, {qrLoc.longitude.toFixed(6)}
-            </Text>
-            <Text style={styles.locCardRadius}>
-              Allowed radius: {qrLoc.allowedRadius} m
+              Defined by {zoneCoords.length} GPS pins · Ray-casting polygon
+              check
             </Text>
           </View>
-        ) : null}
+        )}
 
         <TouchableOpacity style={styles.retryBtn} onPress={handleRetry}>
           <Text style={styles.retryBtnText}>📷  Try Scan Again</Text>
@@ -727,6 +741,15 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
         <Text style={styles.backBtnText}>‹ Back</Text>
       </TouchableOpacity>
 
+      {/* Zone status indicator */}
+      {zoneCoords && (
+        <View style={styles.zoneIndicator}>
+          <Text style={styles.zoneIndicatorText}>
+            🗺️ {zoneCoords.length}-pin zone active
+          </Text>
+        </View>
+      )}
+
       <Camera
         style={StyleSheet.absoluteFill}
         cameraType={CameraType.Back}
@@ -742,21 +765,55 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
         <View style={[styles.overlayMiddle, {height: WIN}]}>
           <View style={styles.overlaySide} />
           <View style={{width: WIN, height: WIN}}>
-            {/* Corners */}
             {[
-              {style: {top: 0, left: 0, borderTopWidth: CORNER_T, borderLeftWidth: CORNER_T, borderTopLeftRadius: 4}},
-              {style: {top: 0, right: 0, borderTopWidth: CORNER_T, borderRightWidth: CORNER_T, borderTopRightRadius: 4}},
-              {style: {bottom: 0, left: 0, borderBottomWidth: CORNER_T, borderLeftWidth: CORNER_T, borderBottomLeftRadius: 4}},
-              {style: {bottom: 0, right: 0, borderBottomWidth: CORNER_T, borderRightWidth: CORNER_T, borderBottomRightRadius: 4}},
+              {
+                style: {
+                  top: 0,
+                  left: 0,
+                  borderTopWidth: CORNER_T,
+                  borderLeftWidth: CORNER_T,
+                  borderTopLeftRadius: 4,
+                },
+              },
+              {
+                style: {
+                  top: 0,
+                  right: 0,
+                  borderTopWidth: CORNER_T,
+                  borderRightWidth: CORNER_T,
+                  borderTopRightRadius: 4,
+                },
+              },
+              {
+                style: {
+                  bottom: 0,
+                  left: 0,
+                  borderBottomWidth: CORNER_T,
+                  borderLeftWidth: CORNER_T,
+                  borderBottomLeftRadius: 4,
+                },
+              },
+              {
+                style: {
+                  bottom: 0,
+                  right: 0,
+                  borderBottomWidth: CORNER_T,
+                  borderRightWidth: CORNER_T,
+                  borderBottomRightRadius: 4,
+                },
+              },
             ].map((c, i) => (
               <View
                 key={i}
-                style={[{
-                  position: 'absolute',
-                  width: CORNER_S,
-                  height: CORNER_S,
-                  borderColor: '#00C853',
-                }, c.style]}
+                style={[
+                  {
+                    position: 'absolute',
+                    width: CORNER_S,
+                    height: CORNER_S,
+                    borderColor: '#00C853',
+                  },
+                  c.style,
+                ]}
               />
             ))}
           </View>
@@ -764,9 +821,21 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
         </View>
         <View style={styles.overlayBottom}>
           {/* GPS badge */}
-          <View style={[styles.gpsBadge, userLocation ? styles.gpsBadgeReady : styles.gpsBadgeWaiting]}>
-            <Text style={styles.gpsBadgeIcon}>{userLocation ? '🛰️' : '⏳'}</Text>
-            <Text style={[styles.gpsBadgeText, userLocation ? styles.gpsBadgeTextReady : styles.gpsBadgeTextWait]}>
+          <View
+            style={[
+              styles.gpsBadge,
+              userLocation ? styles.gpsBadgeReady : styles.gpsBadgeWaiting,
+            ]}>
+            <Text style={styles.gpsBadgeIcon}>
+              {userLocation ? '🛰️' : '⏳'}
+            </Text>
+            <Text
+              style={[
+                styles.gpsBadgeText,
+                userLocation
+                  ? styles.gpsBadgeTextReady
+                  : styles.gpsBadgeTextWait,
+              ]}>
               {userLocation
                 ? `GPS Active · ±${Math.round(userLocation.accuracy ?? 99)} m`
                 : 'Acquiring GPS…'}
@@ -775,13 +844,15 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
 
           <Text style={styles.hintText}>Point the camera at a QR code</Text>
           <Text style={styles.hintSub}>
-            Coordinates verified by Google after scanning
+            {zoneCoords
+              ? `Zone: ${zoneCoords.length} coordinate polygon · GPS verified`
+              : 'GPS coordinates verified on scan'}
           </Text>
 
           {userLocation?.address ? (
             <View style={styles.locationPill}>
               <Text style={styles.locPillIcon}>📍</Text>
-              <Text style={styles.locPillText} numberOfLines={1}>
+              <Text style={styles.locPillText} numberOfLines={2}>
                 {userLocation.address}
               </Text>
             </View>
@@ -792,10 +863,12 @@ const LocationScannerScreen = ({onScanned, onBack}) => {
   );
 };
 
-// ─── Styles ───────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// Styles
+// ─────────────────────────────────────────────────────────────────────────────
 
 const ACCENT = '#00C853';
-const BLUE   = '#2979FF';
+const BLUE = '#2979FF';
 const DANGER = '#FF5252';
 
 const styles = StyleSheet.create({
@@ -808,10 +881,14 @@ const styles = StyleSheet.create({
     padding: 28,
   },
   permIconCircle: {
-    width: 96, height: 96, borderRadius: 48,
+    width: 96,
+    height: 96,
+    borderRadius: 48,
     backgroundColor: 'rgba(0,200,83,0.15)',
-    borderWidth: 2, borderColor: 'rgba(0,200,83,0.4)',
-    alignItems: 'center', justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: 'rgba(0,200,83,0.4)',
+    alignItems: 'center',
+    justifyContent: 'center',
     marginBottom: 12,
   },
   permIconBlue: {
@@ -820,28 +897,42 @@ const styles = StyleSheet.create({
   },
   permIconText: {fontSize: 44},
   permStep: {
-    fontSize: 10, fontWeight: '700', color: ACCENT,
-    letterSpacing: 2, marginBottom: 10,
+    fontSize: 10,
+    fontWeight: '700',
+    color: ACCENT,
+    letterSpacing: 2,
+    marginBottom: 10,
   },
   permStepBlue: {color: BLUE},
   permTitle: {
-    fontSize: 22, fontWeight: '800', color: '#fff',
-    textAlign: 'center', marginBottom: 12,
+    fontSize: 22,
+    fontWeight: '800',
+    color: '#fff',
+    textAlign: 'center',
+    marginBottom: 12,
   },
   permDesc: {
-    fontSize: 14, color: '#aaa', textAlign: 'center',
-    lineHeight: 22, marginBottom: 18,
+    fontSize: 14,
+    color: '#aaa',
+    textAlign: 'center',
+    lineHeight: 22,
+    marginBottom: 18,
   },
   permDescBold: {color: '#90CAF9', fontWeight: '600'},
 
   featureRow: {
-    flexDirection: 'row', alignItems: 'center',
-    marginBottom: 8, alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 8,
+    alignSelf: 'flex-start',
   },
   featureCheck: {
-    width: 22, height: 22, borderRadius: 11,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     backgroundColor: 'rgba(0,200,83,0.2)',
-    alignItems: 'center', justifyContent: 'center',
+    alignItems: 'center',
+    justifyContent: 'center',
     marginRight: 10,
   },
   featureCheckBlue: {backgroundColor: 'rgba(41,121,255,0.2)'},
@@ -849,9 +940,13 @@ const styles = StyleSheet.create({
   featureText: {fontSize: 14, color: '#ccc'},
 
   permBtn: {
-    marginTop: 22, backgroundColor: ACCENT,
-    paddingHorizontal: 36, paddingVertical: 16,
-    borderRadius: 14, width: '100%', alignItems: 'center',
+    marginTop: 22,
+    backgroundColor: ACCENT,
+    paddingHorizontal: 36,
+    paddingVertical: 16,
+    borderRadius: 14,
+    width: '100%',
+    alignItems: 'center',
   },
   permBtnBlue: {backgroundColor: BLUE},
   permBtnText: {color: '#fff', fontSize: 16, fontWeight: '700'},
@@ -861,23 +956,36 @@ const styles = StyleSheet.create({
   ghostBtn: {marginTop: 14, paddingVertical: 10, paddingHorizontal: 24},
   ghostBtnText: {color: '#7a7a9a', fontSize: 15},
 
-  // validating steps
+  // ── Validating ────────────────────────────────────────────────────────────
   validatingStep: {
-    fontSize: 14, color: '#90CAF9', marginBottom: 20,
-    textAlign: 'center', fontStyle: 'italic',
+    fontSize: 14,
+    color: '#90CAF9',
+    marginBottom: 20,
+    textAlign: 'center',
+    fontStyle: 'italic',
   },
   stepsWrap: {
     width: '100%',
     backgroundColor: 'rgba(41,121,255,0.08)',
-    borderRadius: 14, padding: 14,
-    borderWidth: 1, borderColor: 'rgba(41,121,255,0.2)',
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(41,121,255,0.2)',
     marginBottom: 16,
   },
-  stepRow: {flexDirection: 'row', alignItems: 'center', marginBottom: 10},
+  stepRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
   stepDot: {
-    width: 22, height: 22, borderRadius: 11,
-    borderWidth: 1, borderColor: '#7a7a9a',
-    alignItems: 'center', justifyContent: 'center',
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: '#7a7a9a',
+    alignItems: 'center',
+    justifyContent: 'center',
     marginRight: 10,
   },
   stepDotDone: {backgroundColor: BLUE, borderColor: BLUE},
@@ -886,64 +994,99 @@ const styles = StyleSheet.create({
   stepLabelDone: {color: '#fff', fontWeight: '600'},
 
   zonePill: {
-    flexDirection: 'row', alignItems: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
     backgroundColor: 'rgba(41,121,255,0.15)',
-    borderRadius: 20, borderWidth: 1,
+    borderRadius: 20,
+    borderWidth: 1,
     borderColor: 'rgba(41,121,255,0.4)',
-    paddingHorizontal: 14, paddingVertical: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     marginTop: 10,
   },
   zonePillText: {color: '#90CAF9', fontSize: 13, fontWeight: '600'},
 
   // ── Outside range ─────────────────────────────────────────────────────────
   outsideScroll: {
-    flexGrow: 1, alignItems: 'center',
+    flexGrow: 1,
+    alignItems: 'center',
     backgroundColor: '#060614',
-    paddingVertical: 40, paddingHorizontal: 24,
+    paddingVertical: 40,
+    paddingHorizontal: 24,
   },
   outsideTitle: {
-    fontSize: 22, fontWeight: '800', color: '#fff',
-    textAlign: 'center', marginBottom: 10,
+    fontSize: 22,
+    fontWeight: '800',
+    color: '#fff',
+    textAlign: 'center',
+    marginBottom: 10,
   },
   outsideReason: {
-    fontSize: 14, color: '#aaa', textAlign: 'center',
-    lineHeight: 21, marginBottom: 8,
+    fontSize: 14,
+    color: '#aaa',
+    textAlign: 'center',
+    lineHeight: 21,
+    marginBottom: 8,
   },
 
   distRingWrap: {width: '100%', alignItems: 'center', marginTop: 20},
   ringOuter: {
-    width: 170, height: 170, borderRadius: 85,
-    borderWidth: 3, borderColor: DANGER,
+    width: 170,
+    height: 170,
+    borderRadius: 85,
+    borderWidth: 3,
+    borderColor: DANGER,
     backgroundColor: 'rgba(255,82,82,0.08)',
-    alignItems: 'center', justifyContent: 'center',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   ringInner: {
-    width: 120, height: 120, borderRadius: 60,
-    borderWidth: 2, borderColor: 'rgba(255,82,82,0.4)',
+    width: 120,
+    height: 120,
+    borderRadius: 60,
+    borderWidth: 2,
+    borderColor: 'rgba(255,82,82,0.4)',
     backgroundColor: 'rgba(255,82,82,0.06)',
-    alignItems: 'center', justifyContent: 'center',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   ringDistValue: {
-    fontSize: 26, fontWeight: '800', color: '#fff', textAlign: 'center',
+    fontSize: 26,
+    fontWeight: '800',
+    color: '#fff',
+    textAlign: 'center',
   },
   ringDistSub: {
-    fontSize: 11, color: DANGER, fontWeight: '600', textAlign: 'center', marginTop: 2,
+    fontSize: 11,
+    color: DANGER,
+    fontWeight: '600',
+    textAlign: 'center',
+    marginTop: 2,
   },
   sourceBadge: {
     marginTop: 10,
     backgroundColor: 'rgba(41,121,255,0.15)',
-    borderRadius: 20, paddingHorizontal: 14, paddingVertical: 5,
-    borderWidth: 1, borderColor: 'rgba(41,121,255,0.35)',
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    borderWidth: 1,
+    borderColor: 'rgba(41,121,255,0.35)',
   },
   sourceBadgeText: {color: '#90CAF9', fontSize: 11, fontWeight: '600'},
 
   detailCard: {
-    marginTop: 14, width: '100%',
-    backgroundColor: '#0d0d1e', borderRadius: 14,
-    padding: 14, borderWidth: 1, borderColor: 'rgba(255,82,82,0.2)',
+    marginTop: 14,
+    width: '100%',
+    backgroundColor: '#0d0d1e',
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(255,82,82,0.2)',
   },
   detailRow: {
-    flexDirection: 'row', alignItems: 'flex-start', marginBottom: 8,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    marginBottom: 8,
   },
   detailIcon: {fontSize: 15, marginRight: 8, marginTop: 1},
   detailText: {flex: 1, fontSize: 14, color: '#ccc', lineHeight: 20},
@@ -951,112 +1094,169 @@ const styles = StyleSheet.create({
   suggestionBox: {
     marginTop: 14,
     backgroundColor: 'rgba(255,193,7,0.1)',
-    borderRadius: 14, borderWidth: 1,
+    borderRadius: 14,
+    borderWidth: 1,
     borderColor: 'rgba(255,193,7,0.35)',
-    padding: 14, width: '100%',
+    padding: 14,
+    width: '100%',
   },
   suggestionText: {fontSize: 13, color: '#FFC107', lineHeight: 20},
 
-  // Google Maps Static verification map
-  verifyMapWrap: {
-    marginTop: 16, width: '100%',
-    backgroundColor: '#0d0d1e', borderRadius: 14,
-    overflow: 'hidden', borderWidth: 1,
-    borderColor: 'rgba(66,133,244,0.3)',
-  },
-  verifyMapLabel: {
-    fontSize: 10, fontWeight: '700', color: '#90CAF9',
-    letterSpacing: 1.1, padding: 10, paddingBottom: 6,
-  },
-  verifyMapImage: {width: '100%', height: 180},
-  verifyMapLegend: {
-    flexDirection: 'row', justifyContent: 'space-around',
-    paddingVertical: 8, paddingHorizontal: 16,
-  },
-  verifyMapLegendU: {fontSize: 12, color: '#90CAF9', fontWeight: '600'},
-  verifyMapLegendQ: {fontSize: 12, color: '#FF8A80', fontWeight: '600'},
-
   locCard: {
-    marginTop: 12, backgroundColor: '#0d0d1e',
-    borderRadius: 14, borderWidth: 1,
+    marginTop: 12,
+    backgroundColor: '#0d0d1e',
+    borderRadius: 14,
+    borderWidth: 1,
     borderColor: 'rgba(0,200,83,0.2)',
-    padding: 14, width: '100%',
+    padding: 14,
+    width: '100%',
   },
   locCardBlue: {borderColor: 'rgba(41,121,255,0.2)'},
   locCardLabel: {
-    fontSize: 10, fontWeight: '700', letterSpacing: 1.1,
-    color: ACCENT, marginBottom: 5,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 1.1,
+    color: ACCENT,
+    marginBottom: 5,
   },
   locCardLabelBlue: {color: '#90CAF9'},
-  locCardValue: {fontSize: 14, color: '#fff', fontWeight: '600', marginBottom: 3},
+  locCardValue: {
+    fontSize: 14,
+    color: '#fff',
+    fontWeight: '600',
+    marginBottom: 3,
+    lineHeight: 20,
+  },
   locCardCoords: {
-    fontSize: 11, color: '#7a7a9a',
+    fontSize: 11,
+    color: '#7a7a9a',
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
     marginBottom: 2,
   },
-  locCardRadius: {fontSize: 12, color: '#7a7a9a'},
 
   retryBtn: {
-    marginTop: 20, backgroundColor: ACCENT,
-    paddingHorizontal: 36, paddingVertical: 14,
-    borderRadius: 14, width: '100%', alignItems: 'center',
+    marginTop: 20,
+    backgroundColor: ACCENT,
+    paddingHorizontal: 36,
+    paddingVertical: 14,
+    borderRadius: 14,
+    width: '100%',
+    alignItems: 'center',
   },
   retryBtnText: {color: '#fff', fontSize: 16, fontWeight: '700'},
 
   // ── Camera ────────────────────────────────────────────────────────────────
   cameraWrap: {flex: 1, backgroundColor: '#000'},
+
   backBtn: {
-    position: 'absolute', top: 50, left: 16, zIndex: 20,
-    backgroundColor: 'rgba(0,0,0,0.55)',
-    borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8,
+    position: 'absolute',
+    top: Platform.OS === 'ios' ? 54 : 20,
+    left: 16,
+    zIndex: 20,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    borderRadius: 20,
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.15)',
   },
   backBtnText: {color: '#fff', fontSize: 15, fontWeight: '600'},
 
-  overlay: {...StyleSheet.absoluteFillObject},
-  overlayTop: {flex: 1, backgroundColor: 'rgba(0,0,0,0.60)'},
-  overlayMiddle: {flexDirection: 'row'},
-  overlaySide: {flex: 1, backgroundColor: 'rgba(0,0,0,0.60)'},
+  zoneIndicator: {
+    position: 'absolute',
+    top: Platform.OS === 'ios' ? 54 : 20,
+    right: 16,
+    zIndex: 20,
+    backgroundColor: 'rgba(0,200,83,0.2)',
+    borderRadius: 20,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(0,200,83,0.5)',
+  },
+  zoneIndicatorText: {color: ACCENT, fontSize: 11, fontWeight: '700'},
+
+  // ── Scan overlay ──────────────────────────────────────────────────────────
+  overlay: {
+    ...StyleSheet.absoluteFillObject,
+    flexDirection: 'column',
+  },
+  overlayTop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+  },
+  overlayMiddle: {
+    flexDirection: 'row',
+  },
+  overlaySide: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+  },
   overlayBottom: {
-    flex: 1, backgroundColor: 'rgba(0,0,0,0.60)',
-    alignItems: 'center', paddingTop: 14, paddingHorizontal: 24,
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    paddingTop: 24,
+    paddingHorizontal: 24,
   },
 
   gpsBadge: {
-    flexDirection: 'row', alignItems: 'center',
-    borderRadius: 20, borderWidth: 1,
-    paddingHorizontal: 12, paddingVertical: 6, marginBottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 20,
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    marginBottom: 14,
+    gap: 6,
+    borderWidth: 1,
   },
   gpsBadgeReady: {
-    borderColor: 'rgba(0,200,83,0.6)',
     backgroundColor: 'rgba(0,200,83,0.15)',
+    borderColor: 'rgba(0,200,83,0.4)',
   },
   gpsBadgeWaiting: {
-    borderColor: 'rgba(255,193,7,0.6)',
-    backgroundColor: 'rgba(255,193,7,0.15)',
+    backgroundColor: 'rgba(255,193,7,0.1)',
+    borderColor: 'rgba(255,193,7,0.3)',
   },
-  gpsBadgeIcon: {fontSize: 13, marginRight: 6},
+  gpsBadgeIcon: {fontSize: 15},
   gpsBadgeText: {fontSize: 12, fontWeight: '600'},
-  gpsBadgeTextReady: {color: '#00C853'},
+  gpsBadgeTextReady: {color: ACCENT},
   gpsBadgeTextWait: {color: '#FFC107'},
 
   hintText: {
-    color: '#fff', fontSize: 15, letterSpacing: 0.3,
-    marginBottom: 4, textAlign: 'center',
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '600',
+    textAlign: 'center',
+    marginBottom: 4,
   },
   hintSub: {
-    color: 'rgba(255,255,255,0.5)', fontSize: 11,
-    textAlign: 'center', marginBottom: 10,
+    color: 'rgba(255,255,255,0.5)',
+    fontSize: 12,
+    textAlign: 'center',
+    marginBottom: 10,
   },
 
   locationPill: {
-    flexDirection: 'row', alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.55)',
-    borderRadius: 20, borderWidth: 1,
-    borderColor: 'rgba(41,121,255,0.5)',
-    paddingHorizontal: 14, paddingVertical: 7, maxWidth: '90%',
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    borderRadius: 20,
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(0,200,83,0.3)',
+    maxWidth: '95%',
+    gap: 6,
   },
-  locPillIcon: {fontSize: 13, marginRight: 6},
-  locPillText: {color: '#fff', fontSize: 12, flexShrink: 1},
+  locPillIcon: {fontSize: 13, marginTop: 1},
+  locPillText: {
+    flex: 1,
+    color: '#d0ead0',
+    fontSize: 12,
+    lineHeight: 17,
+  },
 });
 
 export default LocationScannerScreen;

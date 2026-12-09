@@ -1,11 +1,11 @@
 /**
  * SplashScreen.js
  *
- * First screen the user sees when the app opens.
- * Auto-navigates to MapScreen after 3 seconds.
+ * Animated splash screen shown at app launch.
+ * Automatically transitions to MapScreen after the animation completes (~3.5 s).
  *
  * Props
- *   onFinish() — called when the splash timer completes
+ *   onFinish()  — called once to trigger navigation to MapScreen
  */
 
 import React, {useEffect, useRef} from 'react';
@@ -19,166 +19,235 @@ import {
   View,
 } from 'react-native';
 
-const {width: SW} = Dimensions.get('window');
+const {width: SW, height: SH} = Dimensions.get('window');
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Pulsing ring helper — renders one animated ring behind the logo
+// ─────────────────────────────────────────────────────────────────────────────
+const PulseRing = ({delay, size, color}) => {
+  const scale   = useRef(new Animated.Value(0.4)).current;
+  const opacity = useRef(new Animated.Value(0.7)).current;
+
+  useEffect(() => {
+    Animated.loop(
+      Animated.sequence([
+        Animated.delay(delay),
+        Animated.parallel([
+          Animated.timing(scale, {
+            toValue: 1.8,
+            duration: 1800,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: true,
+          }),
+          Animated.timing(opacity, {
+            toValue: 0,
+            duration: 1800,
+            useNativeDriver: true,
+          }),
+        ]),
+        Animated.parallel([
+          Animated.timing(scale,   {toValue: 0.4, duration: 0, useNativeDriver: true}),
+          Animated.timing(opacity, {toValue: 0.7, duration: 0, useNativeDriver: true}),
+        ]),
+      ]),
+    ).start();
+  }, [delay, opacity, scale]);
+
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={{
+        position: 'absolute',
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        borderWidth: 1.5,
+        borderColor: color,
+        transform: [{scale}],
+        opacity,
+      }}
+    />
+  );
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SplashScreen
+// ─────────────────────────────────────────────────────────────────────────────
 const SplashScreen = ({onFinish}) => {
-  // ── Animation values ──────────────────────────────────────────────────────
-  const logoScale   = useRef(new Animated.Value(0.3)).current;
+  // Animation values
+  const logoScale   = useRef(new Animated.Value(0.2)).current;
   const logoOpacity = useRef(new Animated.Value(0)).current;
   const textOpacity = useRef(new Animated.Value(0)).current;
   const tagOpacity  = useRef(new Animated.Value(0)).current;
-  const ringScale1  = useRef(new Animated.Value(0.5)).current;
-  const ringOpacity1 = useRef(new Animated.Value(0.6)).current;
-  const ringScale2  = useRef(new Animated.Value(0.5)).current;
-  const ringOpacity2 = useRef(new Animated.Value(0.4)).current;
+  const lineWidth   = useRef(new Animated.Value(0)).current;
+  const bottomOpacity = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    // ── Pulse rings (loop) ────────────────────────────────────────────────
-    const pulsate = (scale, opacity, delay) =>
-      Animated.loop(
-        Animated.sequence([
-          Animated.delay(delay),
-          Animated.parallel([
-            Animated.timing(scale, {
-              toValue: 1.6,
-              duration: 1600,
-              easing: Easing.out(Easing.ease),
-              useNativeDriver: true,
-            }),
-            Animated.timing(opacity, {
-              toValue: 0,
-              duration: 1600,
-              useNativeDriver: true,
-            }),
-          ]),
-          Animated.parallel([
-            Animated.timing(scale, {toValue: 0.5, duration: 0, useNativeDriver: true}),
-            Animated.timing(opacity, {toValue: 0.6, duration: 0, useNativeDriver: true}),
-          ]),
-        ]),
-      );
-
-    pulsate(ringScale1, ringOpacity1, 0).start();
-    pulsate(ringScale2, ringOpacity2, 600).start();
-
-    // ── Entrance sequence ─────────────────────────────────────────────────
     Animated.sequence([
-      Animated.delay(200),
-      // Logo pops in
+      // 1. Logo pops in with spring bounce
+      Animated.delay(300),
       Animated.parallel([
         Animated.spring(logoScale, {
           toValue: 1,
-          friction: 5,
-          tension: 60,
+          friction: 4,
+          tension: 50,
           useNativeDriver: true,
         }),
         Animated.timing(logoOpacity, {
           toValue: 1,
-          duration: 500,
+          duration: 400,
           useNativeDriver: true,
         }),
       ]),
-      Animated.delay(200),
-      // App name fades in
+
+      // 2. App name fades in
+      Animated.delay(150),
       Animated.timing(textOpacity, {
         toValue: 1,
-        duration: 500,
+        duration: 450,
+        easing: Easing.out(Easing.ease),
         useNativeDriver: true,
       }),
-      Animated.delay(100),
-      // Tagline fades in
-      Animated.timing(tagOpacity, {
+
+      // 3. Accent line expands
+      Animated.timing(lineWidth, {
         toValue: 1,
-        duration: 500,
+        duration: 400,
+        easing: Easing.inOut(Easing.ease),
         useNativeDriver: true,
       }),
-      // Hold for a moment
-      Animated.delay(1500),
-    ]).start(() => {
-      onFinish();
+
+      // 4. Tagline + bottom bar fade in
+      Animated.delay(100),
+      Animated.parallel([
+        Animated.timing(tagOpacity, {
+          toValue: 1,
+          duration: 400,
+          useNativeDriver: true,
+        }),
+        Animated.timing(bottomOpacity, {
+          toValue: 1,
+          duration: 400,
+          useNativeDriver: true,
+        }),
+      ]),
+
+      // 5. Hold
+      Animated.delay(1400),
+    ]).start(({finished}) => {
+      if (finished) {
+        onFinish();
+      }
     });
   }, [
-    logoScale, logoOpacity, textOpacity, tagOpacity,
-    ringScale1, ringOpacity1, ringScale2, ringOpacity2,
-    onFinish,
+    logoScale, logoOpacity, textOpacity,
+    tagOpacity, lineWidth, bottomOpacity, onFinish,
   ]);
 
   return (
     <View style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor="#060614" />
 
-      {/* ── Background gradient dots ── */}
-      <View style={styles.bgDot1} />
-      <View style={styles.bgDot2} />
+      {/* Background radial glow blobs */}
+      <View style={styles.bgBlob1} />
+      <View style={styles.bgBlob2} />
+      <View style={styles.bgBlob3} />
 
-      {/* ── Pulsing rings behind logo ── */}
-      <Animated.View
-        style={[
-          styles.ring,
-          {transform: [{scale: ringScale1}], opacity: ringOpacity1},
-        ]}
-      />
-      <Animated.View
-        style={[
-          styles.ring,
-          {transform: [{scale: ringScale2}], opacity: ringOpacity2},
-        ]}
-      />
+      {/* Pulsing rings */}
+      <PulseRing delay={0}    size={180} color="rgba(0,200,83,0.6)"  />
+      <PulseRing delay={700}  size={180} color="rgba(0,200,83,0.4)"  />
+      <PulseRing delay={1400} size={180} color="rgba(41,121,255,0.3)" />
 
       {/* ── Logo ── */}
       <Animated.View
         style={[
           styles.logoWrap,
-          {transform: [{scale: logoScale}], opacity: logoOpacity},
+          {
+            opacity: logoOpacity,
+            transform: [{scale: logoScale}],
+          },
         ]}>
-        {/* Outer hexagon-like shape */}
-        <View style={styles.logoOuter}>
-          <View style={styles.logoInner}>
-            {/* QR icon made from boxes */}
-            <View style={styles.qrGrid}>
-              <View style={styles.qrRow}>
-                <View style={[styles.qrCell, styles.qrFilled]} />
-                <View style={[styles.qrCell, styles.qrEmpty]} />
-                <View style={[styles.qrCell, styles.qrFilled]} />
-              </View>
-              <View style={styles.qrRow}>
-                <View style={[styles.qrCell, styles.qrEmpty]} />
-                <View style={[styles.qrCell, styles.qrFilled]} />
-                <View style={[styles.qrCell, styles.qrEmpty]} />
-              </View>
-              <View style={styles.qrRow}>
-                <View style={[styles.qrCell, styles.qrFilled]} />
-                <View style={[styles.qrCell, styles.qrEmpty]} />
-                <View style={[styles.qrCell, styles.qrFilled]} />
-              </View>
-            </View>
-          </View>
+        {/* Outer glow ring */}
+        <View style={styles.logoGlow} />
+        {/* Main logo circle */}
+        <View style={styles.logoCircle}>
+          {/* Location pin icon — simple SVG-like boxes */}
+          <View style={styles.pinTop} />
+          <View style={styles.pinBottom} />
+          {/* Inner dot */}
+          <View style={styles.pinDot} />
         </View>
       </Animated.View>
 
-      {/* ── App name ── */}
+      {/* ── App Name ── */}
       <Animated.Text style={[styles.appName, {opacity: textOpacity}]}>
-        QR Scanner
+        Scanner
       </Animated.Text>
+
+      {/* ── Accent line ── */}
+      <Animated.View
+        style={[
+          styles.accentLine,
+          {transform: [{scaleX: lineWidth}]},
+        ]}
+      />
 
       {/* ── Tagline ── */}
       <Animated.Text style={[styles.tagline, {opacity: tagOpacity}]}>
-        Scan · Verify · Explore
+        Scan · Locate · Verify
       </Animated.Text>
 
-      {/* ── Bottom brand ── */}
-      <Animated.View style={[styles.bottomBar, {opacity: tagOpacity}]}>
-        <View style={styles.dotRow}>
-          <View style={[styles.dot, styles.dotActive]} />
-          <View style={styles.dot} />
-          <View style={styles.dot} />
+      {/* ── Bottom section ── */}
+      <Animated.View style={[styles.bottomSection, {opacity: bottomOpacity}]}>
+        {/* Loading dots */}
+        <View style={styles.dotsRow}>
+          <LoadingDots />
         </View>
-        <Text style={styles.versionText}>v1.0.0</Text>
+        <Text style={styles.versionLabel}>v 1.0.0</Text>
       </Animated.View>
     </View>
   );
 };
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Three animated loading dots
+// ─────────────────────────────────────────────────────────────────────────────
+const LoadingDots = () => {
+  const dot1 = useRef(new Animated.Value(0.3)).current;
+  const dot2 = useRef(new Animated.Value(0.3)).current;
+  const dot3 = useRef(new Animated.Value(0.3)).current;
+
+  useEffect(() => {
+    const bounce = (val, delay) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(delay),
+          Animated.timing(val, {toValue: 1,   duration: 400, useNativeDriver: true}),
+          Animated.timing(val, {toValue: 0.3, duration: 400, useNativeDriver: true}),
+          Animated.delay(600),
+        ]),
+      );
+
+    bounce(dot1, 0).start();
+    bounce(dot2, 200).start();
+    bounce(dot3, 400).start();
+  }, [dot1, dot2, dot3]);
+
+  return (
+    <View style={styles.dotsRow}>
+      {[dot1, dot2, dot3].map((d, i) => (
+        <Animated.View
+          key={i}
+          style={[styles.dot, {opacity: d, transform: [{scale: d}]}]}
+        />
+      ))}
+    </View>
+  );
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Styles
+// ─────────────────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
   container: {
     flex: 1,
@@ -187,113 +256,140 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 
-  // background decorations
-  bgDot1: {
+  /* Background glow blobs */
+  bgBlob1: {
     position: 'absolute',
-    width: SW * 0.8,
-    height: SW * 0.8,
-    borderRadius: SW * 0.4,
-    backgroundColor: 'rgba(0,200,83,0.04)',
-    top: -SW * 0.2,
+    width: SW * 0.9,
+    height: SW * 0.9,
+    borderRadius: SW * 0.45,
+    backgroundColor: 'rgba(0,200,83,0.045)',
+    top: -SW * 0.3,
     right: -SW * 0.3,
   },
-  bgDot2: {
+  bgBlob2: {
     position: 'absolute',
-    width: SW * 0.6,
-    height: SW * 0.6,
-    borderRadius: SW * 0.3,
+    width: SW * 0.7,
+    height: SW * 0.7,
+    borderRadius: SW * 0.35,
     backgroundColor: 'rgba(41,121,255,0.04)',
-    bottom: -SW * 0.1,
-    left: -SW * 0.2,
+    bottom: -SW * 0.15,
+    left: -SW * 0.25,
+  },
+  bgBlob3: {
+    position: 'absolute',
+    width: SW * 0.4,
+    height: SW * 0.4,
+    borderRadius: SW * 0.2,
+    backgroundColor: 'rgba(0,200,83,0.03)',
+    bottom: SH * 0.25,
+    right: SW * 0.1,
   },
 
-  // pulsing rings
-  ring: {
+  /* Logo */
+  logoWrap: {
+    marginBottom: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  logoGlow: {
     position: 'absolute',
-    width: 200,
-    height: 200,
-    borderRadius: 100,
-    borderWidth: 1.5,
+    width: 130,
+    height: 130,
+    borderRadius: 65,
+    backgroundColor: 'rgba(0,200,83,0.12)',
+  },
+  logoCircle: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: 'rgba(0,200,83,0.18)',
+    borderWidth: 2.5,
+    borderColor: '#00C853',
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 16,
+    shadowColor: '#00C853',
+    shadowOpacity: 0.6,
+    shadowRadius: 24,
+    shadowOffset: {width: 0, height: 0},
+  },
+
+  /* Location pin shapes */
+  pinTop: {
+    position: 'absolute',
+    top: 18,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'transparent',
+    borderWidth: 4,
     borderColor: '#00C853',
   },
-
-  // logo
-  logoWrap: {
-    marginBottom: 32,
+  pinBottom: {
+    position: 'absolute',
+    top: 42,
+    width: 4,
+    height: 24,
+    backgroundColor: '#00C853',
+    borderRadius: 2,
   },
-  logoOuter: {
-    width: 120,
-    height: 120,
-    borderRadius: 32,
-    backgroundColor: 'rgba(0,200,83,0.15)',
-    borderWidth: 2,
-    borderColor: 'rgba(0,200,83,0.5)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#00C853',
-    shadowOpacity: 0.5,
-    shadowRadius: 20,
-    shadowOffset: {width: 0, height: 0},
-    elevation: 12,
-  },
-  logoInner: {
-    width: 80,
-    height: 80,
-    borderRadius: 20,
-    backgroundColor: 'rgba(0,200,83,0.2)',
-    alignItems: 'center',
-    justifyContent: 'center',
+  pinDot: {
+    position: 'absolute',
+    top: 29,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: '#00C853',
   },
 
-  // QR grid icon
-  qrGrid: {gap: 4},
-  qrRow: {flexDirection: 'row', gap: 4},
-  qrCell: {width: 16, height: 16, borderRadius: 3},
-  qrFilled: {backgroundColor: '#00C853'},
-  qrEmpty: {backgroundColor: 'rgba(0,200,83,0.2)'},
-
-  // text
+  /* Text */
   appName: {
-    fontSize: 34,
-    fontWeight: '800',
+    fontSize: 38,
+    fontWeight: '900',
     color: '#ffffff',
-    letterSpacing: 1,
+    letterSpacing: 2,
     marginBottom: 10,
+    textShadowColor: 'rgba(0,200,83,0.3)',
+    textShadowOffset: {width: 0, height: 0},
+    textShadowRadius: 10,
+  },
+  accentLine: {
+    width: 60,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: '#00C853',
+    marginBottom: 14,
   },
   tagline: {
-    fontSize: 14,
-    color: '#00C853',
-    letterSpacing: 3,
+    fontSize: 13,
+    color: 'rgba(0,200,83,0.85)',
+    letterSpacing: 3.5,
     textTransform: 'uppercase',
-    fontWeight: '500',
+    fontWeight: '600',
   },
 
-  // bottom
-  bottomBar: {
+  /* Bottom */
+  bottomSection: {
     position: 'absolute',
-    bottom: 48,
+    bottom: 50,
     alignItems: 'center',
   },
-  dotRow: {
+  dotsRow: {
     flexDirection: 'row',
-    gap: 6,
-    marginBottom: 10,
+    gap: 8,
+    marginBottom: 14,
   },
   dot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: 'rgba(255,255,255,0.2)',
-  },
-  dotActive: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
     backgroundColor: '#00C853',
-    width: 20,
-    borderRadius: 3,
   },
-  versionText: {
+  versionLabel: {
     fontSize: 11,
-    color: 'rgba(255,255,255,0.3)',
-    letterSpacing: 1,
+    color: 'rgba(255,255,255,0.25)',
+    letterSpacing: 2,
+    textTransform: 'uppercase',
   },
 });
 

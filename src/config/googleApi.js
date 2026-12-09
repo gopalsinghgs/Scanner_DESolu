@@ -159,7 +159,8 @@ export async function googleReverseGeocode(latitude, longitude) {
     const url =
       `https://maps.googleapis.com/maps/api/geocode/json` +
       `?latlng=${latitude},${longitude}` +
-      `&result_type=street_address|sublocality|locality` +
+      `&result_type=street_address|sublocality_level_1|sublocality|locality` +
+      `&language=en` +
       `&key=${GOOGLE_API_KEY}`;
 
     const res = await fetch(url);
@@ -170,12 +171,9 @@ export async function googleReverseGeocode(latitude, longitude) {
       return null;
     }
 
-    // Use the first result's formatted_address
-    // Trim the country + postal code for brevity
+    // Use the first result's formatted_address — full address, no truncation
     const full = data.results[0].formatted_address || '';
-    // Remove postal code and reduce to meaningful parts
-    const cleaned = full.replace(/\d{6}/, '').replace(/,\s*,/g, ',').trim();
-    return cleaned || full;
+    return full || null;
   } catch {
     return nominatimReverseGeocode(latitude, longitude);
   }
@@ -275,22 +273,32 @@ function formatDistance(metres) {
 /**
  * Nominatim reverse geocode — free fallback when no Google API key is set.
  * No API key required, but rate-limited to 1 req/second.
+ * Returns the most complete address available — not just city/state.
  */
 async function nominatimReverseGeocode(lat, lon) {
   try {
     const res = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&zoom=14&addressdetails=1`,
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&zoom=18&addressdetails=1`,
       {headers: {'User-Agent': 'QRScannerApp/1.0', 'Accept-Language': 'en'}},
     );
     if (!res.ok) {return null;}
     const data = await res.json();
     const a = data.address || {};
+
+    // Build the most complete address possible — house number, road, area, city, state, pin, country
     const parts = [
-      a.road || a.suburb,
-      a.city || a.town || a.village || a.county,
-      a.state,
+      a.house_number && a.road
+        ? `${a.house_number}, ${a.road}`
+        : a.road || a.pedestrian || a.footway || a.path,
+      a.neighbourhood || a.suburb || a.quarter,
+      a.city_district,
+      a.city || a.town || a.village || a.hamlet || a.county,
+      a.state_district,
+      a.state || a.region,
+      a.postcode,
       a.country,
     ].filter(Boolean);
+
     return parts.length > 0 ? parts.join(', ') : data.display_name || null;
   } catch {
     return null;
