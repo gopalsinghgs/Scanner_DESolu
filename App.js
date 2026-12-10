@@ -1,164 +1,140 @@
 /**
- * App.js  —  Root component, screen state machine.
+ * App.js  —  Root navigator
  *
- * FLOW:
- *   SplashScreen (3s animated)
- *       └──► MapScreen (full-screen Google Maps, tap anywhere to detect location)
- *
- * Part 2 screens (scanner, zone, result, browser) are wired up and ready;
- * they are reached from MapScreen via the floating action button.
+ * FLOW
+ * ────
+ *  Splash (3.5 s animated)
+ *    └─► MapScreen          ← full-screen map opens straight after splash
+ *           │
+ *           └─► QRScannerScreen   ← "Scan QR Code" button tapped
+ *                   │                Camera opens IMMEDIATELY — no step cards
+ *                   │  QR scanned
+ *                   │
+ *                   ├─► Back to MapScreen
+ *                   │     • QR location shown as green pin on map
+ *                   │     • Distance & zone info in bottom sheet
+ *                   │     • "Open Website" or tap a nearby pin
+ *                   │
+ *                   └─► WebViewScreen   ← user taps "Open Website"
  */
 
-import React, {useCallback, useState} from 'react';
-import {StatusBar} from 'react-native';
+import React, { useCallback, useState } from 'react';
+import { StatusBar }                    from 'react-native';
 
-import SplashScreen          from './src/screens/SplashScreen';
-import MapScreen             from './src/screens/MapScreen';
-import CoordinatePickerScreen from './src/screens/CoordinatePickerScreen';
-import ZoneConfirmScreen     from './src/screens/ZoneConfirmScreen';
-import LocationScannerScreen from './src/screens/LocationScannerScreen';
-import WebViewScreen         from './src/screens/WebViewScreen';
-import ResultScreen          from './src/screens/ResultScreen';
+import SplashScreen      from './src/screens/SplashScreen';
+import MapScreen         from './src/screens/MapScreen';
+import QRScannerScreen   from './src/screens/QRScannerScreen';   // ← direct scanner, no step cards
+import WebViewScreen     from './src/screens/WebViewScreen';
+import ResultScreen      from './src/screens/ResultScreen';
 
-/** Detect if a string looks like a URL. */
-const toURL = value => {
-  const t = (value || '').trim();
-  if (!t) {return null;}
-  if (/^https?:\/\//i.test(t)) {return t;}
-  if (/^[\w-]+(\.[\w-]+)+/.test(t)) {return `https://${t}`;}
+/** Returns the string as an https URL if it looks like one, otherwise null. */
+const toURL = val => {
+  const t = (val || '').trim();
+  if (!t) { return null; }
+  if (/^https?:\/\//i.test(t)) { return t; }
+  if (/^[\w-]+(\.[\w-]+)+/.test(t)) { return `https://${t}`; }
   return null;
 };
 
-const App = () => {
-  // ── Screen state ─────────────────────────────────────────────────────────
-  const [screen, setScreen]               = useState('splash');
-  const [zoneJSON, setZoneJSON]           = useState(null);
-  const [scannedValue, setScannedValue]   = useState(null);
+export default function App() {
+  const [screen, setScreen]           = useState('splash');
+  const [openURL, setOpenURL]         = useState(null);
+  const [scannedValue, setScannedValue]       = useState(null);
   const [scannedLocation, setScannedLocation] = useState(null);
-  const [openURL, setOpenURL]             = useState(null);
-  const [userLocation, setUserLocation]   = useState(null);
-  const [lastScannedQR, setLastScannedQR] = useState(null);
+  const [userLocation, setUserLocation]       = useState(null);
+  // Raw QR string forwarded to MapScreen so it can place the green location pin
+  const [lastRawQR, setLastRawQR]     = useState(null);
 
-  // ── Navigation ────────────────────────────────────────────────────────────
+  // ── Splash → Map ──────────────────────────────────────────────────────────
+  const handleSplashFinish = useCallback(() => setScreen('map'), []);
 
-  const handleSplashFinish = useCallback(() => {
-    setScreen('map');
-  }, []);
-
-  const handleZoneSaved = useCallback(json => {
-    setZoneJSON(json);
-    setScreen('zone-confirm');
-  }, []);
-
-  const handleZoneConfirmed = useCallback(() => {
-    setScreen('location-scanner');
-  }, []);
-
-  const goToCoordinatePicker = useCallback(() => {
-    setScreen('coordinate-picker');
-  }, []);
-
+  // ── Map "Scan QR Code" button → camera ───────────────────────────────────
   const goToScanner = useCallback(() => {
-    if (zoneJSON) {
-      setScannedValue(null);
-      setScannedLocation(null);
-      setOpenURL(null);
-      setScreen('location-scanner');
-    } else {
-      setScreen('coordinate-picker');
-    }
-  }, [zoneJSON]);
+    setScannedValue(null);
+    setScannedLocation(null);
+    setOpenURL(null);
+    setScreen('scanner');
+  }, []);
 
+  // ── QR scan completed ─────────────────────────────────────────────────────
+  const handleScanned = useCallback((value, location) => {
+    setScannedValue(value);
+    setScannedLocation(location || null);
+    setLastRawQR(value);        // → MapScreen places the green QR pin
+
+    if (location) { setUserLocation(location); }
+
+    const url = toURL(value);
+    if (url) {
+      // QR contains a URL → go directly to WebView
+      setOpenURL(url);
+      setScreen('browser');
+    } else {
+      // Plain text QR → show result screen
+      setScreen('result');
+    }
+  }, []);
+
+  // ── Back to map (from any screen) ─────────────────────────────────────────
   const goToMap = useCallback(() => {
     setScreen('map');
     setScannedValue(null);
     setScannedLocation(null);
     setOpenURL(null);
+    // Note: lastRawQR is kept so MapScreen still shows the green QR pin.
+    // It is cleared when the user dismisses the QR result sheet.
   }, []);
 
-  const handleScanned = useCallback((value, location, scanMeta) => {
-    setScannedValue(value);
-    setScannedLocation(location || null);
-
-    if (location) {
-      setUserLocation(location);
-    }
-    if (scanMeta || value) {
-      setLastScannedQR({
-        url: toURL(value) || value,
-        locationName:  scanMeta?.locationName  || 'QR Location',
-        distanceText:  scanMeta?.distanceText  || null,
-        distanceSource: scanMeta?.distanceSource || 'polygon',
-        status:        scanMeta?.status         || 'SUCCESS',
-      });
-    }
-
-    const url = toURL(value);
-    if (url) {
-      setOpenURL(url);
-      setScreen('browser');
-    } else {
-      setScreen('result');
-    }
+  // ── MapScreen "Open Website" CTA → WebView ────────────────────────────────
+  const handleOpenURL = useCallback(url => {
+    if (!url) { return; }
+    setOpenURL(url);
+    setScreen('browser');
   }, []);
 
+  // ── User dismissed the QR result sheet → clear the QR pin ────────────────
+  const handleQRDismissed = useCallback(() => setLastRawQR(null), []);
+
+  // ── Open scanned plain-text as a link (ResultScreen) ─────────────────────
   const openScannedAsLink = useCallback(() => {
     const url = toURL(scannedValue);
-    if (url) {
-      setOpenURL(url);
-      setScreen('browser');
-    }
+    if (url) { setOpenURL(url); setScreen('browser'); }
   }, [scannedValue]);
 
-  // ── Render ────────────────────────────────────────────────────────────────
   return (
     <>
-      <StatusBar
-        barStyle="light-content"
-        backgroundColor="transparent"
-        translucent
-      />
+      <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
 
+      {/* 1 ── Splash */}
       {screen === 'splash' && (
         <SplashScreen onFinish={handleSplashFinish} />
       )}
 
+      {/* 2 ── Map */}
       {screen === 'map' && (
         <MapScreen
           onScanPress={goToScanner}
+          onOpenURL={handleOpenURL}
           userLocation={userLocation}
-          lastScannedQR={lastScannedQR}
-          zoneJSON={zoneJSON}
+          lastRawQR={lastRawQR}
+          onQRResultDismissed={handleQRDismissed}
         />
       )}
 
-      {screen === 'coordinate-picker' && (
-        <CoordinatePickerScreen
-          onZoneSaved={handleZoneSaved}
-          onBack={goToMap}
-        />
-      )}
-
-      {screen === 'zone-confirm' && zoneJSON && (
-        <ZoneConfirmScreen
-          zoneJSON={zoneJSON}
-          onConfirm={handleZoneConfirmed}
-          onBack={goToCoordinatePicker}
-        />
-      )}
-
-      {screen === 'location-scanner' && (
-        <LocationScannerScreen
+      {/* 3 ── QR camera  (direct, no step permission cards) */}
+      {screen === 'scanner' && (
+        <QRScannerScreen
           onScanned={handleScanned}
           onBack={goToMap}
-          zoneJSON={zoneJSON}
         />
       )}
 
+      {/* 4 ── WebView */}
       {screen === 'browser' && openURL && (
         <WebViewScreen url={openURL} onClose={goToMap} />
       )}
 
+      {/* 5 ── Plain-text QR result */}
       {screen === 'result' && (
         <ResultScreen
           value={scannedValue}
@@ -170,6 +146,4 @@ const App = () => {
       )}
     </>
   );
-};
-
-export default App;
+}
