@@ -1,6 +1,9 @@
 /**
  * CoordinatePickerScreen.js
  *
+ * MAX Hospital – Patient Delight & Helpdesk Management
+ * by DreamSol
+ *
  * Shows a real Google Map (react-native-maps).
  * The user taps anywhere on the map to drop a pin, OR taps
  * "Add My Current Location" to pin their live GPS position.
@@ -42,6 +45,23 @@ import MapView, {Marker, Polygon, PROVIDER_GOOGLE} from 'react-native-maps';
 import Geolocation from 'react-native-geolocation-service';
 import {googleReverseGeocode} from '../config/googleApi';
 import {saveZone} from '../utils/zoneStorage';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Design Tokens
+// ─────────────────────────────────────────────────────────────────────────────
+
+const PRIMARY    = '#0A84FF';
+const PRIMARY_DK = '#005EC4';
+const ACCENT     = '#30D158';
+const DANGER     = '#FF453A';
+const WARNING    = '#FFD60A';
+const BG         = '#0C0F1E';
+const SURFACE    = '#131729';
+const SURFACE2   = '#1C2033';
+const BORDER     = '#2A2F4A';
+const TEXT1      = '#FFFFFF';
+const TEXT2      = '#A0AABF';
+const TEXT3      = '#4A5168';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -136,6 +156,7 @@ async function fetchFullAddress(lat, lon) {
 
 const ProgressBar = ({count}) => {
   const anim = useRef(new Animated.Value(0)).current;
+  const pulseAnim = useRef(new Animated.Value(1)).current;
   const pct = Math.min(1, count / MIN_PINS);
 
   useEffect(() => {
@@ -146,8 +167,31 @@ const ProgressBar = ({count}) => {
     }).start();
   }, [pct, anim]);
 
-  const color =
-    count >= MIN_PINS ? '#00C853' : count >= MIN_PINS / 2 ? '#FFC107' : '#2979FF';
+  // Pulse animation for "Ready to save" label
+  useEffect(() => {
+    if (count >= MIN_PINS) {
+      const pulse = Animated.loop(
+        Animated.sequence([
+          Animated.timing(pulseAnim, {toValue: 0.5, duration: 800, useNativeDriver: true}),
+          Animated.timing(pulseAnim, {toValue: 1, duration: 800, useNativeDriver: true}),
+        ]),
+      );
+      pulse.start();
+      return () => pulse.stop();
+    } else {
+      pulseAnim.setValue(1);
+    }
+  }, [count >= MIN_PINS, pulseAnim]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Color transition: red (0–3) → orange (4–6) → yellow (7) → green (8+)
+  const barColor =
+    count >= MIN_PINS
+      ? ACCENT
+      : count >= 7
+      ? WARNING
+      : count >= 4
+      ? '#FF9F0A'
+      : DANGER;
 
   return (
     <View style={styles.progressWrap}>
@@ -156,7 +200,7 @@ const ProgressBar = ({count}) => {
           style={[
             styles.progressFill,
             {
-              backgroundColor: color,
+              backgroundColor: barColor,
               width: anim.interpolate({
                 inputRange: [0, 1],
                 outputRange: ['0%', '100%'],
@@ -166,15 +210,15 @@ const ProgressBar = ({count}) => {
         />
       </View>
       <View style={styles.progressRow}>
-        <Text style={[styles.progressCount, {color}]}>
+        <Text style={[styles.progressCount, {color: barColor}]}>
           {count} / {MIN_PINS} minimum
         </Text>
         {count >= MIN_PINS ? (
-          <Text style={styles.progressReady}>✓ Ready to save</Text>
+          <Animated.Text style={[styles.progressReady, {opacity: pulseAnim}]}>
+            ✓ Ready to save
+          </Animated.Text>
         ) : (
-          <Text style={styles.progressNeed}>
-            {MIN_PINS - count} more needed
-          </Text>
+          <Text style={styles.progressMax}>20 max</Text>
         )}
       </View>
     </View>
@@ -208,7 +252,7 @@ const PinCard = ({pin, index, onRemove}) => {
       <View style={styles.pinBody}>
         {pin.geocoding ? (
           <View style={styles.pinGeocodingRow}>
-            <ActivityIndicator size="small" color="#2979FF" />
+            <ActivityIndicator size="small" color={PRIMARY} />
             <Text style={styles.pinGeocodingText}>Looking up address…</Text>
           </View>
         ) : (
@@ -488,8 +532,10 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
   if (permState === 'requesting') {
     return (
       <View style={styles.centred}>
-        <StatusBar barStyle="light-content" backgroundColor="#060614" />
-        <ActivityIndicator size="large" color="#2979FF" />
+        <StatusBar barStyle="light-content" backgroundColor={BG} />
+        <View style={styles.permSpinnerWrap}>
+          <ActivityIndicator size="large" color={PRIMARY} />
+        </View>
         <Text style={styles.centredTitle}>Requesting Location…</Text>
         <Text style={styles.centredSub}>
           We need GPS so you can drop coordinate pins on the map.
@@ -504,19 +550,21 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
   if (permState === 'denied') {
     return (
       <View style={styles.centred}>
-        <StatusBar barStyle="light-content" backgroundColor="#060614" />
-        <Text style={styles.bigEmoji}>📍</Text>
-        <Text style={styles.centredTitle}>Location Permission Required</Text>
-        <Text style={styles.centredSub}>
-          Please enable Location in your device Settings so the map can centre
-          on your position.
-        </Text>
-        <TouchableOpacity style={styles.primaryBtn} onPress={openSettings}>
-          <Text style={styles.primaryBtnText}>Open Settings</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.ghostBtn} onPress={onBack}>
-          <Text style={styles.ghostBtnText}>← Back</Text>
-        </TouchableOpacity>
+        <StatusBar barStyle="light-content" backgroundColor={BG} />
+        <View style={styles.deniedCard}>
+          <Text style={styles.bigEmoji}>📍</Text>
+          <Text style={styles.centredTitle}>Location Permission Required</Text>
+          <Text style={styles.centredSub}>
+            Please enable Location in your device Settings so the map can centre
+            on your position.
+          </Text>
+          <TouchableOpacity style={styles.primaryBtn} onPress={openSettings}>
+            <Text style={styles.primaryBtnText}>Open Settings</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.ghostBtn} onPress={onBack}>
+            <Text style={styles.ghostBtnText}>← Back</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     );
   }
@@ -526,17 +574,17 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
   // ══════════════════════════════════════════════════════════════════════════
   return (
     <View style={styles.root}>
-      <StatusBar barStyle="light-content" backgroundColor="#060614" />
+      <StatusBar barStyle="light-content" backgroundColor={BG} />
 
       {/* ── HEADER ── */}
       <View style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={onBack}>
-          <Text style={styles.backBtnText}>‹ Back</Text>
+        <TouchableOpacity style={styles.backBtn} onPress={onBack} activeOpacity={0.7}>
+          <Text style={styles.backBtnText}>‹</Text>
         </TouchableOpacity>
         <View style={styles.headerMid}>
           <Text style={styles.headerTitle}>Define Zone</Text>
           <Text style={styles.headerSub}>
-            Tap map to drop pins · {pins.length}/{MAX_PINS}
+            Tap to drop pins · {pins.length}/{MAX_PINS}
           </Text>
         </View>
         <View
@@ -559,25 +607,21 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
         ══════════════════════════════════════════════════ */}
         <View style={styles.mapCard}>
 
-          {/* Map header */}
-          <View style={styles.mapBar}>
-            <View style={styles.mapBarLeft}>
-              <View
-                style={[
-                  styles.gpsDot,
-                  currentLoc && !gpsBusy
-                    ? styles.gpsDotOn
-                    : styles.gpsDotWait,
-                ]}
-              />
-              <Text style={styles.mapBarTitle}>
-                {gpsBusy
-                  ? 'Acquiring GPS…'
-                  : currentLoc
-                  ? 'Live Map  ·  Tap to drop a pin'
-                  : 'Waiting for GPS…'}
-              </Text>
-            </View>
+          {/* GPS status pill overlay at top of map */}
+          <View style={styles.mapStatusPill} pointerEvents="none">
+            <View
+              style={[
+                styles.gpsDot,
+                currentLoc && !gpsBusy ? styles.gpsDotOn : styles.gpsDotWait,
+              ]}
+            />
+            <Text style={styles.mapStatusText}>
+              {gpsBusy
+                ? 'Acquiring GPS…'
+                : currentLoc
+                ? 'GPS Active'
+                : 'Waiting for GPS…'}
+            </Text>
             {currentLoc ? (
               <View style={styles.accPill}>
                 <Text style={styles.accPillText}>
@@ -606,9 +650,9 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
             {polygonCoords.length >= 3 && (
               <Polygon
                 coordinates={polygonCoords}
-                strokeColor="#00C853"
+                strokeColor={ACCENT}
                 strokeWidth={2}
-                fillColor="rgba(0,200,83,0.15)"
+                fillColor="rgba(48,209,88,0.15)"
               />
             )}
 
@@ -624,7 +668,7 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
                 description={
                   pin.geocoding ? 'Looking up address…' : pin.address
                 }
-                pinColor="#00C853">
+                pinColor={ACCENT}>
                 {/* Custom numbered marker */}
                 <View style={styles.markerWrap}>
                   <View style={styles.markerBubble}>
@@ -639,8 +683,8 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
           {/* Map not ready overlay */}
           {!mapReady && (
             <View style={[styles.mapLoadingOverlay, {height: MAP_HEIGHT}]}>
-              <ActivityIndicator size="large" color="#00C853" />
-              <Text style={styles.mapLoadingText}>Loading map…</Text>
+              <ActivityIndicator size="large" color={ACCENT} />
+              <Text style={styles.mapLoadingText}>Loading satellite view…</Text>
             </View>
           )}
 
@@ -650,7 +694,7 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
               <View style={styles.mapInstructBubble}>
                 <Text style={styles.mapInstructIcon}>👆</Text>
                 <Text style={styles.mapInstructText}>
-                  Tap anywhere on the map{'\n'}to drop your first pin
+                  Tap to drop your first pin
                 </Text>
               </View>
             </View>
@@ -673,7 +717,7 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
                 </Text>
                 {pins[pins.length - 1].geocoding ? (
                   <View style={styles.mapAddrLoadingRow}>
-                    <ActivityIndicator size="small" color="#00C853" />
+                    <ActivityIndicator size="small" color={ACCENT} />
                     <Text style={styles.mapAddrLoadingText}>
                       Fetching address…
                     </Text>
@@ -699,19 +743,19 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
           {/* Map legend */}
           <View style={styles.mapLegend}>
             <View style={styles.legendItem}>
-              <View style={[styles.legendDot, {backgroundColor: '#2979FF'}]} />
+              <View style={[styles.legendDot, {backgroundColor: PRIMARY}]} />
               <Text style={styles.legendLabel}>You</Text>
             </View>
             <View style={styles.legendSep} />
             <View style={styles.legendItem}>
-              <View style={[styles.legendDot, {backgroundColor: '#00C853'}]} />
+              <View style={[styles.legendDot, {backgroundColor: ACCENT}]} />
               <Text style={styles.legendLabel}>Pins</Text>
             </View>
             <View style={styles.legendSep} />
             <View style={styles.legendItem}>
               <View style={[styles.legendDot, {
-                backgroundColor: 'rgba(0,200,83,0.3)',
-                borderWidth: 1, borderColor: '#00C853',
+                backgroundColor: 'rgba(48,209,88,0.3)',
+                borderWidth: 1, borderColor: ACCENT,
               }]} />
               <Text style={styles.legendLabel}>Zone area</Text>
             </View>
@@ -723,7 +767,10 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
         ══════════════════════════════════════════════════ */}
         {currentAddress ? (
           <View style={styles.addrCard}>
-            <Text style={styles.addrLabel}>📍  YOUR CURRENT LOCATION</Text>
+            <View style={styles.addrCardHeader}>
+              <Text style={styles.addrCardIcon}>📍</Text>
+              <Text style={styles.addrLabel}>YOUR LOCATION</Text>
+            </View>
             <Text style={styles.addrText}>{currentAddress}</Text>
             {currentLoc && (
               <Text style={styles.addrCoords}>
@@ -734,14 +781,16 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
           </View>
         ) : gpsBusy ? (
           <View style={styles.addrWaiting}>
-            <ActivityIndicator size="small" color="#2979FF" />
+            <ActivityIndicator size="small" color={PRIMARY} />
             <Text style={styles.addrWaitingText}>Getting your location…</Text>
           </View>
         ) : null}
 
+        {/* GPS Error Banner */}
         {gpsError ? (
           <View style={styles.gpsErrBox}>
-            <Text style={styles.gpsErrText}>⚠️  {gpsError}</Text>
+            <Text style={styles.gpsErrIcon}>⚠️</Text>
+            <Text style={styles.gpsErrText}>{gpsError}</Text>
           </View>
         ) : null}
 
@@ -864,12 +913,14 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
             <>
               <Text style={styles.saveBtnIcon}>💾</Text>
               <View style={styles.saveBtnBody}>
-                <Text style={styles.saveBtnText}>Save Zone & Scan QR Code</Text>
-                <Text style={styles.saveBtnSub}>
-                  {!canSave
-                    ? `Add ${remaining} more pin${remaining !== 1 ? 's' : ''} to unlock`
-                    : `${pins.length} coordinates · zone ready`}
+                <Text style={styles.saveBtnText}>
+                  Save Zone ({pins.length} pins)
                 </Text>
+                {!canSave && remaining > 0 && (
+                  <Text style={styles.saveBtnSub}>
+                    Add {remaining} more pin{remaining !== 1 ? 's' : ''} to unlock
+                  </Text>
+                )}
               </View>
               {canSave && (
                 <View style={styles.saveBtnArrow}>
@@ -890,66 +941,117 @@ const CoordinatePickerScreen = ({onZoneSaved, onBack}) => {
 // Styles
 // ─────────────────────────────────────────────────────────────────────────────
 
-const BG     = '#060614';
-const CARD   = '#0d1a2e';
-const ACCENT = '#00C853';
-const BLUE   = '#2979FF';
-const WARN   = '#FFC107';
-const DANGER = '#FF5252';
-
 const styles = StyleSheet.create({
 
   // ── Centred (loading / denied) ────────────────────────────────────────────
   centred: {
-    flex: 1, backgroundColor: BG,
-    alignItems: 'center', justifyContent: 'center', padding: 28,
+    flex: 1,
+    backgroundColor: BG,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 28,
   },
-  bigEmoji: {fontSize: 60, marginBottom: 16},
+  permSpinnerWrap: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: SURFACE2,
+    borderWidth: 1,
+    borderColor: BORDER,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 20,
+  },
+  deniedCard: {
+    backgroundColor: SURFACE,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 28,
+    alignItems: 'center',
+    width: '100%',
+  },
+  bigEmoji: {fontSize: 56, marginBottom: 16},
   centredTitle: {
-    fontSize: 20, fontWeight: '700', color: '#fff',
-    textAlign: 'center', marginTop: 12, marginBottom: 8,
+    fontSize: 20,
+    fontWeight: '700',
+    color: TEXT1,
+    textAlign: 'center',
+    marginBottom: 8,
   },
   centredSub: {
-    fontSize: 14, color: '#7a7a9a',
-    textAlign: 'center', lineHeight: 22, marginBottom: 24,
+    fontSize: 14,
+    color: TEXT2,
+    textAlign: 'center',
+    lineHeight: 22,
+    marginBottom: 28,
   },
   primaryBtn: {
-    backgroundColor: BLUE, paddingVertical: 14, paddingHorizontal: 36,
-    borderRadius: 12, marginBottom: 12, width: '100%', alignItems: 'center',
+    backgroundColor: PRIMARY,
+    paddingVertical: 15,
+    paddingHorizontal: 36,
+    borderRadius: 14,
+    marginBottom: 12,
+    width: '100%',
+    alignItems: 'center',
+    shadowColor: PRIMARY,
+    shadowOpacity: 0.4,
+    shadowRadius: 10,
+    shadowOffset: {width: 0, height: 4},
+    elevation: 6,
   },
-  primaryBtnText: {color: '#fff', fontSize: 16, fontWeight: '700'},
+  primaryBtnText: {color: TEXT1, fontSize: 16, fontWeight: '700'},
   ghostBtn: {paddingVertical: 12, alignItems: 'center'},
-  ghostBtnText: {color: '#555577', fontSize: 14},
+  ghostBtnText: {color: TEXT3, fontSize: 14, fontWeight: '500'},
 
   // ── Root ─────────────────────────────────────────────────────────────────
   root: {flex: 1, backgroundColor: BG},
 
   // ── Header ───────────────────────────────────────────────────────────────
   header: {
-    flexDirection: 'row', alignItems: 'center',
-    backgroundColor: '#0a0a1a',
-    paddingHorizontal: 14,
-    paddingTop: Platform.OS === 'ios' ? 50 : 14,
-    paddingBottom: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: SURFACE,
+    paddingHorizontal: 16,
+    paddingTop: Platform.OS === 'ios' ? 50 : 16,
+    paddingBottom: 14,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(0,200,83,0.15)',
+    borderBottomColor: BORDER,
   },
-  backBtn: {paddingVertical: 4, paddingRight: 14},
-  backBtnText: {color: ACCENT, fontSize: 16, fontWeight: '600'},
+  backBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: SURFACE2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
+  backBtnText: {color: TEXT1, fontSize: 22, fontWeight: '300', lineHeight: 26},
   headerMid: {flex: 1, alignItems: 'center'},
-  headerTitle: {fontSize: 17, fontWeight: '800', color: '#fff'},
-  headerSub: {fontSize: 11, color: '#5a5a7a', marginTop: 2},
+  headerTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: TEXT1,
+    letterSpacing: 0.3,
+  },
+  headerSub: {fontSize: 12, color: TEXT2, marginTop: 2},
   headerBadge: {
-    width: 36, height: 36, borderRadius: 18,
-    backgroundColor: 'rgba(41,121,255,0.15)',
-    borderWidth: 1, borderColor: 'rgba(41,121,255,0.4)',
-    alignItems: 'center', justifyContent: 'center',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: SURFACE2,
+    borderWidth: 1,
+    borderColor: BORDER,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 12,
   },
   headerBadgeReady: {
-    backgroundColor: 'rgba(0,200,83,0.2)',
-    borderColor: 'rgba(0,200,83,0.5)',
+    backgroundColor: 'rgba(48,209,88,0.15)',
+    borderColor: ACCENT,
   },
-  headerBadgeText: {color: '#fff', fontSize: 15, fontWeight: '800'},
+  headerBadgeText: {color: TEXT1, fontSize: 15, fontWeight: '800'},
 
   // ── Scroll ───────────────────────────────────────────────────────────────
   scroll: {flex: 1},
@@ -957,77 +1059,117 @@ const styles = StyleSheet.create({
 
   // ── Map card ─────────────────────────────────────────────────────────────
   mapCard: {
-    backgroundColor: CARD,
+    backgroundColor: SURFACE,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(0,200,83,0.15)',
+    borderBottomColor: BORDER,
     marginBottom: 14,
   },
 
-  // Map top bar
-  mapBar: {
-    flexDirection: 'row', alignItems: 'center',
-    paddingHorizontal: 14, paddingVertical: 10, gap: 8,
+  // GPS status pill — dark pill overlay at top of map
+  mapStatusPill: {
+    position: 'absolute',
+    top: 10,
+    left: 12,
+    right: 12,
+    zIndex: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(13,17,25,0.82)',
+    borderRadius: 20,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    gap: 7,
+    borderWidth: 1,
+    borderColor: BORDER,
+    alignSelf: 'flex-start',
   },
-  mapBarLeft: {flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7},
-  gpsDot: {width: 9, height: 9, borderRadius: 4.5},
+  gpsDot: {width: 8, height: 8, borderRadius: 4},
   gpsDotOn: {backgroundColor: ACCENT},
-  gpsDotWait: {backgroundColor: WARN},
-  mapBarTitle: {fontSize: 13, fontWeight: '700', color: '#fff'},
-  accPill: {
-    backgroundColor: 'rgba(0,200,83,0.15)',
-    borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2,
-    borderWidth: 1, borderColor: 'rgba(0,200,83,0.3)',
+  gpsDotWait: {backgroundColor: WARNING},
+  mapStatusText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: TEXT1,
+    flex: 1,
   },
-  accPillText: {fontSize: 10, color: ACCENT, fontWeight: '600'},
+  accPill: {
+    backgroundColor: 'rgba(48,209,88,0.15)',
+    borderRadius: 8,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderWidth: 1,
+    borderColor: 'rgba(48,209,88,0.35)',
+  },
+  accPillText: {fontSize: 10, color: ACCENT, fontWeight: '700'},
 
   // The MapView itself
   map: {width: SW},
 
-  // Loading overlay
+  // Loading overlay — dark background
   mapLoadingOverlay: {
-    position: 'absolute', top: 42, left: 0, right: 0,
-    backgroundColor: '#071020',
-    alignItems: 'center', justifyContent: 'center',
-    gap: 10,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: 'rgba(12,15,30,0.92)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
   },
-  mapLoadingText: {color: '#7a9a7a', fontSize: 13, marginTop: 8},
+  mapLoadingText: {color: TEXT2, fontSize: 13, fontWeight: '500', marginTop: 4},
 
   // "Tap to drop a pin" instruction overlay
   mapInstructOverlay: {
     position: 'absolute',
-    top: 42,
-    left: 0, right: 0, bottom: 0,
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     alignItems: 'center',
     justifyContent: 'center',
   },
   mapInstructBubble: {
-    backgroundColor: 'rgba(0,0,0,0.65)',
-    borderRadius: 16, paddingHorizontal: 20, paddingVertical: 14,
-    alignItems: 'center', gap: 6,
-    borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)',
+    backgroundColor: 'rgba(12,15,30,0.78)',
+    borderRadius: 18,
+    paddingHorizontal: 22,
+    paddingVertical: 16,
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: BORDER,
   },
-  mapInstructIcon: {fontSize: 28},
+  mapInstructIcon: {fontSize: 30},
   mapInstructText: {
-    color: '#fff', fontSize: 14, fontWeight: '600',
-    textAlign: 'center', lineHeight: 20,
+    color: TEXT1,
+    fontSize: 14,
+    fontWeight: '600',
+    textAlign: 'center',
+    lineHeight: 20,
   },
 
   // Pin count badge (shown when no pins yet)
   mapCountBadge: {
-    position: 'absolute', top: 52, left: 10,
-    backgroundColor: 'rgba(6,6,20,0.78)',
-    borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4,
-    borderWidth: 1, borderColor: 'rgba(0,200,83,0.4)',
+    position: 'absolute',
+    top: 54,
+    left: 12,
+    backgroundColor: 'rgba(12,15,30,0.78)',
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: BORDER,
   },
-  mapCountText: {color: '#fff', fontSize: 12, fontWeight: '700'},
+  mapCountText: {color: TEXT1, fontSize: 12, fontWeight: '700'},
 
   // Last-selected coordinate address panel (overlays bottom of map)
   mapAddrPanel: {
     position: 'absolute',
-    bottom: 0, left: 0, right: 0,
-    backgroundColor: 'rgba(6,6,20,0.92)',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: 'rgba(12,15,30,0.9)',
     borderTopWidth: 1,
-    borderTopColor: 'rgba(0,200,83,0.35)',
+    borderTopColor: BORDER,
     paddingHorizontal: 12,
     paddingVertical: 10,
     flexDirection: 'row',
@@ -1035,29 +1177,27 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   mapAddrPinPill: {
-    backgroundColor: 'rgba(0,200,83,0.2)',
+    backgroundColor: 'rgba(48,209,88,0.15)',
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: 'rgba(0,200,83,0.5)',
+    borderColor: 'rgba(48,209,88,0.4)',
     paddingHorizontal: 8,
-    paddingVertical: 5,
+    paddingVertical: 6,
     alignItems: 'center',
     justifyContent: 'center',
     minWidth: 44,
     flexShrink: 0,
   },
   mapAddrPinPillText: {
-    color: '#00C853',
+    color: ACCENT,
     fontSize: 11,
     fontWeight: '800',
   },
-  mapAddrBody: {
-    flex: 1,
-  },
+  mapAddrBody: {flex: 1},
   mapAddrLabel: {
     fontSize: 8,
     fontWeight: '800',
-    color: '#00C853',
+    color: ACCENT,
     letterSpacing: 1.1,
     marginBottom: 3,
   },
@@ -1067,242 +1207,363 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   mapAddrLoadingText: {
-    color: '#7a9a7a',
+    color: TEXT2,
     fontSize: 11,
     fontStyle: 'italic',
   },
   mapAddrText: {
     fontSize: 12,
-    color: '#e0ede0',
+    color: TEXT1,
     fontWeight: '600',
     lineHeight: 17,
     marginBottom: 3,
   },
   mapAddrCoords: {
     fontSize: 10,
-    color: '#5a7a5a',
+    color: TEXT3,
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
 
   // Map legend
   mapLegend: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
-    paddingVertical: 9, gap: 6,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(255,255,255,0.06)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 10,
+    gap: 6,
+    borderTopWidth: 1,
+    borderTopColor: BORDER,
   },
   legendItem: {flexDirection: 'row', alignItems: 'center', gap: 5},
   legendDot: {width: 10, height: 10, borderRadius: 5},
-  legendLabel: {fontSize: 11, color: '#7a7a9a'},
+  legendLabel: {fontSize: 11, color: TEXT2},
   legendSep: {
-    width: 1, height: 12,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    width: 1,
+    height: 12,
+    backgroundColor: BORDER,
     marginHorizontal: 8,
   },
 
   // Custom marker
   markerWrap: {alignItems: 'center'},
   markerBubble: {
-    width: 28, height: 28, borderRadius: 14,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: ACCENT,
-    borderWidth: 2, borderColor: '#fff',
-    alignItems: 'center', justifyContent: 'center',
-    shadowColor: '#000', shadowOpacity: 0.4,
-    shadowRadius: 4, shadowOffset: {width: 0, height: 2},
+    borderWidth: 2,
+    borderColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.4,
+    shadowRadius: 4,
+    shadowOffset: {width: 0, height: 2},
     elevation: 4,
   },
   markerNum: {color: '#fff', fontSize: 11, fontWeight: '900'},
   markerTail: {
-    width: 0, height: 0,
-    borderLeftWidth: 5, borderRightWidth: 5, borderTopWidth: 7,
-    borderLeftColor: 'transparent', borderRightColor: 'transparent',
+    width: 0,
+    height: 0,
+    borderLeftWidth: 5,
+    borderRightWidth: 5,
+    borderTopWidth: 7,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
     borderTopColor: ACCENT,
     marginTop: -1,
   },
 
   // ── Address card ──────────────────────────────────────────────────────────
   addrCard: {
-    backgroundColor: CARD,
-    borderRadius: 12, borderWidth: 1,
-    borderColor: 'rgba(0,200,83,0.2)',
-    padding: 12, marginHorizontal: 16, marginBottom: 12,
+    backgroundColor: SURFACE,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 14,
+    marginHorizontal: 16,
+    marginBottom: 12,
   },
+  addrCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 8,
+  },
+  addrCardIcon: {fontSize: 16},
   addrLabel: {
-    fontSize: 9, fontWeight: '700', color: ACCENT,
-    letterSpacing: 1.3, marginBottom: 6,
+    fontSize: 9,
+    fontWeight: '800',
+    color: TEXT2,
+    letterSpacing: 1.4,
   },
   addrText: {
-    fontSize: 14, color: '#e0e0e0', lineHeight: 20,
-    fontWeight: '500', marginBottom: 4,
+    fontSize: 14,
+    color: TEXT1,
+    lineHeight: 21,
+    fontWeight: '500',
+    marginBottom: 6,
   },
   addrCoords: {
-    fontSize: 10, color: '#6a6a8a',
+    fontSize: 11,
+    color: TEXT3,
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
   addrWaiting: {
-    flexDirection: 'row', alignItems: 'center', gap: 10,
-    marginHorizontal: 16, marginBottom: 12,
-    backgroundColor: CARD, borderRadius: 12,
-    borderWidth: 1, borderColor: 'rgba(41,121,255,0.2)',
-    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 16,
+    marginBottom: 12,
+    backgroundColor: SURFACE,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 14,
   },
-  addrWaitingText: {color: '#7a7a9a', fontSize: 13},
+  addrWaitingText: {color: TEXT2, fontSize: 13},
 
-  // GPS error
+  // GPS error banner — red-tinted
   gpsErrBox: {
-    marginHorizontal: 16, marginBottom: 10,
-    backgroundColor: 'rgba(255,82,82,0.1)',
-    borderRadius: 10, padding: 10,
-    borderWidth: 1, borderColor: 'rgba(255,82,82,0.25)',
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    marginHorizontal: 16,
+    marginBottom: 12,
+    backgroundColor: 'rgba(255,69,58,0.1)',
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,69,58,0.3)',
   },
-  gpsErrText: {color: DANGER, fontSize: 13},
+  gpsErrIcon: {fontSize: 16, lineHeight: 20},
+  gpsErrText: {color: DANGER, fontSize: 13, flex: 1, lineHeight: 20},
 
   // ── Progress bar ──────────────────────────────────────────────────────────
-  progressWrap: {marginHorizontal: 16, marginBottom: 14},
+  progressWrap: {marginHorizontal: 16, marginBottom: 16},
   progressTrack: {
-    height: 7, backgroundColor: 'rgba(255,255,255,0.08)',
-    borderRadius: 4, overflow: 'hidden', marginBottom: 6,
+    height: 8,
+    backgroundColor: SURFACE2,
+    borderRadius: 4,
+    overflow: 'hidden',
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: BORDER,
   },
-  progressFill: {height: 7, borderRadius: 4},
+  progressFill: {height: 8, borderRadius: 4},
   progressRow: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
   },
   progressCount: {fontSize: 12, fontWeight: '600'},
-  progressReady: {fontSize: 12, color: ACCENT, fontWeight: '700'},
-  progressNeed: {fontSize: 12, color: '#5a5a7a'},
+  progressReady: {
+    fontSize: 12,
+    color: ACCENT,
+    fontWeight: '700',
+  },
+  progressMax: {fontSize: 12, color: TEXT3, fontWeight: '500'},
 
   // ── Add GPS button ────────────────────────────────────────────────────────
   addBtnSection: {marginHorizontal: 16, marginBottom: 20},
   addGPSBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
-    backgroundColor: BLUE, borderRadius: 14,
-    paddingVertical: 16, gap: 10,
-    shadowColor: BLUE, shadowOpacity: 0.5,
-    shadowRadius: 10, shadowOffset: {width: 0, height: 4},
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: ACCENT,
+    borderRadius: 16,
+    height: 56,
+    gap: 10,
+    shadowColor: ACCENT,
+    shadowOpacity: 0.35,
+    shadowRadius: 10,
+    shadowOffset: {width: 0, height: 4},
     elevation: 6,
   },
   addGPSBtnDisabled: {
-    backgroundColor: '#1a2a3a',
-    shadowOpacity: 0, elevation: 0,
+    backgroundColor: SURFACE2,
+    borderWidth: 1,
+    borderColor: BORDER,
+    shadowOpacity: 0,
+    elevation: 0,
+    opacity: 0.4,
   },
   addGPSBtnIcon: {fontSize: 20},
   addGPSBtnText: {color: '#fff', fontSize: 15, fontWeight: '700'},
 
   // "or" divider
   orRow: {
-    flexDirection: 'row', alignItems: 'center',
-    marginVertical: 10, gap: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginVertical: 12,
+    gap: 8,
   },
-  orLine: {flex: 1, height: 1, backgroundColor: 'rgba(255,255,255,0.08)'},
-  orText: {color: '#5a5a7a', fontSize: 11},
+  orLine: {flex: 1, height: 1, backgroundColor: BORDER},
+  orText: {color: TEXT3, fontSize: 11},
 
   // Hints
   hintBox: {
-    backgroundColor: 'rgba(41,121,255,0.08)',
-    borderRadius: 10, padding: 10,
-    borderWidth: 1, borderColor: 'rgba(41,121,255,0.2)',
+    backgroundColor: SURFACE,
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: BORDER,
   },
-  hintText: {color: '#8a9ab0', fontSize: 12, lineHeight: 18},
-  hintGreen: {color: ACCENT, fontSize: 12, textAlign: 'center', marginTop: 6},
-  hintWarn: {color: WARN, fontSize: 12, textAlign: 'center', marginTop: 6},
+  hintText: {color: TEXT2, fontSize: 12, lineHeight: 18},
+  hintGreen: {color: ACCENT, fontSize: 12, textAlign: 'center', marginTop: 6, fontWeight: '600'},
+  hintWarn: {color: WARNING, fontSize: 12, textAlign: 'center', marginTop: 6, fontWeight: '600'},
 
   // ── Pins list ─────────────────────────────────────────────────────────────
   pinsList: {marginHorizontal: 16, marginBottom: 20},
   pinsListTitle: {
-    fontSize: 10, fontWeight: '700', color: '#555577',
-    letterSpacing: 1.4, marginBottom: 10,
+    fontSize: 10,
+    fontWeight: '800',
+    color: TEXT3,
+    letterSpacing: 1.6,
+    marginBottom: 12,
   },
   pinCard: {
-    flexDirection: 'row', alignItems: 'flex-start',
-    backgroundColor: CARD, borderRadius: 12,
-    borderWidth: 1, borderColor: 'rgba(0,200,83,0.2)',
-    padding: 12, marginBottom: 10,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: SURFACE,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: BORDER,
+    borderLeftWidth: 3,
+    borderLeftColor: PRIMARY,
+    padding: 12,
+    marginBottom: 10,
   },
   pinNum: {
-    width: 28, height: 28, borderRadius: 14,
-    backgroundColor: 'rgba(0,200,83,0.2)',
-    borderWidth: 1, borderColor: ACCENT,
-    alignItems: 'center', justifyContent: 'center',
-    marginRight: 10, marginTop: 2, flexShrink: 0,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: PRIMARY,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+    marginTop: 1,
+    flexShrink: 0,
   },
-  pinNumText: {color: ACCENT, fontSize: 12, fontWeight: '900'},
+  pinNumText: {color: '#fff', fontSize: 12, fontWeight: '900'},
   pinBody: {flex: 1},
   pinGeocodingRow: {
-    flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 4,
   },
-  pinGeocodingText: {color: '#7a7a9a', fontSize: 12, fontStyle: 'italic'},
+  pinGeocodingText: {color: TEXT2, fontSize: 12, fontStyle: 'italic'},
   pinAddress: {
-    fontSize: 13, color: '#e0e0e0', lineHeight: 19,
-    fontWeight: '500', marginBottom: 5,
+    fontSize: 13,
+    color: TEXT1,
+    lineHeight: 19,
+    fontWeight: '500',
+    marginBottom: 5,
   },
   pinMetaRow: {
-    flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 3,
   },
   pinCoords: {
-    fontSize: 11, color: '#7a9a7a',
+    fontSize: 11,
+    color: TEXT3,
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
   pinAccBadge: {
-    backgroundColor: 'rgba(0,200,83,0.1)',
-    borderRadius: 6, paddingHorizontal: 5, paddingVertical: 1,
+    backgroundColor: 'rgba(48,209,88,0.12)',
+    borderRadius: 6,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderWidth: 1,
+    borderColor: 'rgba(48,209,88,0.3)',
   },
   pinAccText: {fontSize: 10, color: ACCENT, fontWeight: '600'},
-  pinTime: {fontSize: 10, color: '#4a4a6a'},
+  pinTime: {fontSize: 10, color: TEXT3},
   pinRemove: {
-    width: 28, height: 28, borderRadius: 14,
-    backgroundColor: 'rgba(255,82,82,0.1)',
-    borderWidth: 1, borderColor: 'rgba(255,82,82,0.3)',
-    alignItems: 'center', justifyContent: 'center',
-    marginLeft: 8, marginTop: 2, flexShrink: 0,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,69,58,0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,69,58,0.3)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 8,
+    marginTop: 1,
+    flexShrink: 0,
   },
   pinRemoveText: {color: DANGER, fontSize: 12, fontWeight: '700'},
 
   // ── Empty guide ───────────────────────────────────────────────────────────
   emptyGuide: {
-    marginHorizontal: 16, marginBottom: 20,
-    backgroundColor: CARD, borderRadius: 14,
-    borderWidth: 1, borderColor: 'rgba(255,255,255,0.05)',
-    padding: 16,
+    marginHorizontal: 16,
+    marginBottom: 20,
+    backgroundColor: SURFACE,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: BORDER,
+    padding: 18,
   },
-  guideStep: {flexDirection: 'row', alignItems: 'flex-start', gap: 12},
+  guideStep: {flexDirection: 'row', alignItems: 'flex-start', gap: 14},
   guideNum: {
-    width: 26, height: 26, borderRadius: 13,
-    backgroundColor: 'rgba(41,121,255,0.2)',
-    borderWidth: 1, borderColor: 'rgba(41,121,255,0.4)',
-    alignItems: 'center', justifyContent: 'center',
-    flexShrink: 0, marginTop: 1,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: SURFACE2,
+    borderWidth: 1,
+    borderColor: PRIMARY,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    marginTop: 1,
   },
-  guideNumText: {color: BLUE, fontSize: 12, fontWeight: '800'},
-  guideText: {flex: 1, fontSize: 13, color: '#8a9ab0', lineHeight: 20},
-  guideBold: {color: '#c0d0e0', fontWeight: '700'},
+  guideNumText: {color: PRIMARY, fontSize: 12, fontWeight: '800'},
+  guideText: {flex: 1, fontSize: 13, color: TEXT2, lineHeight: 20},
+  guideBold: {color: TEXT1, fontWeight: '700'},
   guideDivider: {
-    height: 1, backgroundColor: 'rgba(255,255,255,0.05)',
-    marginVertical: 12, marginLeft: 38,
+    height: 1,
+    backgroundColor: BORDER,
+    marginVertical: 14,
+    marginLeft: 42,
   },
 
   // ── Save button ───────────────────────────────────────────────────────────
   saveBtn: {
-    flexDirection: 'row', alignItems: 'center',
-    backgroundColor: ACCENT, borderRadius: 14,
-    paddingVertical: 18, paddingHorizontal: 20,
-    gap: 12, marginHorizontal: 16,
-    shadowColor: ACCENT, shadowOpacity: 0.5,
-    shadowRadius: 14, shadowOffset: {width: 0, height: 6},
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: PRIMARY,
+    borderRadius: 16,
+    height: 60,
+    paddingHorizontal: 20,
+    gap: 12,
+    marginHorizontal: 16,
+    shadowColor: PRIMARY,
+    shadowOpacity: 0.45,
+    shadowRadius: 14,
+    shadowOffset: {width: 0, height: 6},
     elevation: 9,
   },
   saveBtnDisabled: {
-    backgroundColor: '#0d1a0d',
-    borderWidth: 1, borderColor: 'rgba(0,200,83,0.2)',
-    shadowOpacity: 0, elevation: 0,
+    backgroundColor: SURFACE2,
+    borderWidth: 1,
+    borderColor: BORDER,
+    shadowOpacity: 0,
+    elevation: 0,
   },
   saveBtnIcon: {fontSize: 22},
   saveBtnBody: {flex: 1},
-  saveBtnText: {color: '#fff', fontSize: 16, fontWeight: '800'},
-  saveBtnSub: {color: 'rgba(255,255,255,0.65)', fontSize: 11, marginTop: 2},
+  saveBtnText: {color: TEXT1, fontSize: 16, fontWeight: '800'},
+  saveBtnSub: {color: TEXT2, fontSize: 11, marginTop: 2},
   saveBtnArrow: {
-    width: 32, height: 32, borderRadius: 10,
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    alignItems: 'center', justifyContent: 'center',
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: PRIMARY_DK,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   saveBtnArrowText: {color: '#fff', fontSize: 22, fontWeight: '300'},
 });
