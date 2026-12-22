@@ -1,18 +1,12 @@
 /**
- * SuccessScreen.js  —  Step 6
+ * SuccessScreen.js — Step 8
+ * "Success Message"
  *
- * MAX Hospital – Patient Delight & Helpdesk Management  |  DreamSol
- *
- * Premium redesign:
- *  • Animated concentric pulsing rings behind checkmark
- *  • Spring-scale + fade checkmark entrance
- *  • Confetti dots with staggered appearance
- *  • Glassmorphism hospital card
- *  • Collapsible GeoJSON preview (monospace)
- *  • Staggered section fade-ins (150 ms offsets)
- *  • Done (primary) + View Polygon (ghost) buttons
- *
- * ALL EXISTING LOGIC + PROPS PRESERVED.
+ * Blueprint image shows:
+ *  • White/green checkmark in a circle
+ *  • Bold "Configuration Saved Successfully!"
+ *  • Subtitle: "Polygon with 10 coordinates saved for ABC Multispeciality Hospital"
+ *  • Blue "OK" button (not "Done")
  */
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -27,270 +21,137 @@ import {
   View,
 } from 'react-native';
 
-// ─── Design tokens ────────────────────────────────────────────────────────────
-const PRIMARY    = '#0A84FF';
-const PRIMARY_DK = '#005EC4';
-const ACCENT     = '#30D158';
-const BG         = '#0C0F1E';
-const SURFACE    = '#131729';
-const SURFACE2   = '#1C2033';
-const BORDER     = '#2A2F4A';
+const PRIMARY    = '#1565C0';
+const PRIMARY_LT = '#2196F3';
+const ACCENT     = '#4CAF50';
+const BG         = '#0A1628';
+const CARD       = '#102B52';
+const BORDER     = '#1E3A6E';
 const TEXT1      = '#FFFFFF';
-const TEXT2      = '#A0AABF';
-const TEXT3      = '#4A5168';
+const TEXT2      = '#90A4AE';
+const TEXT3      = '#4A6480';
 
-// Confetti dot colours
-const DOT_COLORS = [PRIMARY, ACCENT, '#FF9F0A', '#5E5CE6', '#FF453A', '#FF375F', '#64D2FF', '#FFD60A'];
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-function useFadeIn(delay = 0) {
-  const anim = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.timing(anim, {
-      toValue: 1,
-      duration: 480,
-      delay,
-      useNativeDriver: true,
-    }).start();
-  }, [anim, delay]);
-  return anim;
-}
-
-// ─── Pulsing ring ─────────────────────────────────────────────────────────────
-function PulseRing({ size, delay, color = PRIMARY }) {
-  const scale   = useRef(new Animated.Value(0.6)).current;
-  const opacity = useRef(new Animated.Value(0.5)).current;
-
-  useEffect(() => {
-    const anim = Animated.loop(
-      Animated.sequence([
-        Animated.delay(delay),
-        Animated.parallel([
-          Animated.timing(scale,   { toValue: 1.6, duration: 1800, useNativeDriver: true }),
-          Animated.timing(opacity, { toValue: 0,   duration: 1800, useNativeDriver: true }),
-        ]),
-        Animated.parallel([
-          Animated.timing(scale,   { toValue: 0.6, duration: 0, useNativeDriver: true }),
-          Animated.timing(opacity, { toValue: 0.5, duration: 0, useNativeDriver: true }),
-        ]),
-      ]),
-    );
-    anim.start();
-    return () => anim.stop();
-  }, [scale, opacity, delay]);
-
-  return (
-    <Animated.View
-      style={[
-        s.pulseRing,
-        {
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          borderColor: color,
-          transform: [{ scale }],
-          opacity,
-        },
-      ]}
-    />
-  );
-}
-
-// ─── Confetti dot ─────────────────────────────────────────────────────────────
-function ConfettiDot({ top, left, right, bottom, color, size, delay }) {
-  const anim = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    Animated.sequence([
-      Animated.delay(delay),
-      Animated.spring(anim, { toValue: 1, friction: 5, tension: 60, useNativeDriver: true }),
-    ]).start();
-  }, [anim, delay]);
-
-  return (
-    <Animated.View
-      style={[
-        s.confettiDot,
-        {
-          top,
-          left,
-          right,
-          bottom,
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          backgroundColor: color,
-          transform: [{ scale: anim }],
-          opacity: anim,
-        },
-      ]}
-    />
-  );
-}
-
-// ─── Confetti dot layout ─────────────────────────────────────────────────────
-const CONFETTI = [
-  { top: 30,  left: 30,  color: DOT_COLORS[0], size: 10, delay: 600  },
-  { top: 50,  right: 25, color: DOT_COLORS[1], size: 7,  delay: 700  },
-  { top: 100, left: 18,  color: DOT_COLORS[2], size: 8,  delay: 750  },
-  { top: 80,  right: 40, color: DOT_COLORS[3], size: 6,  delay: 800  },
-  { top: 160, left: 10,  color: DOT_COLORS[4], size: 9,  delay: 650  },
-  { top: 140, right: 15, color: DOT_COLORS[5], size: 7,  delay: 850  },
-  { top: 220, left: 35,  color: DOT_COLORS[6], size: 6,  delay: 900  },
-  { top: 200, right: 30, color: DOT_COLORS[7], size: 8,  delay: 820  },
-  { top: 270, left: 60,  color: DOT_COLORS[0], size: 5,  delay: 950  },
-  { top: 250, right: 55, color: DOT_COLORS[2], size: 7,  delay: 970  },
-];
-
-// ─── Screen ───────────────────────────────────────────────────────────────────
-export default function SuccessScreen({ hospital, geoJSON, onDone, onViewPolygon }) {
+export default function SuccessScreen({ hospital, geoJSON, onDone, onViewPolygon, onViewList, onBack }) {
   const [jsonExpanded, setJsonExpanded] = useState(false);
 
-  // Checkmark: spring scale + fade
-  const checkScale = useRef(new Animated.Value(0)).current;
+  const checkScale  = useRef(new Animated.Value(0)).current;
   const checkOpacity = useRef(new Animated.Value(0)).current;
-
-  // Staggered section fade-ins
-  const fadeTitle  = useFadeIn(500);
-  const fadeCard   = useFadeIn(650);
-  const fadeJson   = useFadeIn(800);
-  const fadeBtns   = useFadeIn(950);
+  const contentOp   = useRef(new Animated.Value(0)).current;
+  const contentY    = useRef(new Animated.Value(24)).current;
 
   useEffect(() => {
     Animated.sequence([
-      Animated.delay(200),
+      Animated.delay(150),
       Animated.parallel([
-        Animated.spring(checkScale, {
-          toValue: 1,
-          friction: 4,
-          tension: 80,
-          useNativeDriver: true,
-        }),
-        Animated.timing(checkOpacity, {
-          toValue: 1,
-          duration: 300,
-          useNativeDriver: true,
-        }),
+        Animated.spring(checkScale,  { toValue: 1, friction: 4, tension: 80, useNativeDriver: true }),
+        Animated.timing(checkOpacity,{ toValue: 1, duration: 300, useNativeDriver: true }),
+      ]),
+      Animated.parallel([
+        Animated.timing(contentOp, { toValue: 1, duration: 400, useNativeDriver: true }),
+        Animated.timing(contentY,  { toValue: 0, duration: 400, useNativeDriver: true }),
       ]),
     ]).start();
-  }, [checkScale, checkOpacity]);
+  }, [checkScale, checkOpacity, contentOp, contentY]);
 
   const ptCount =
     geoJSON?.geometry?.coordinates?.length ??
     geoJSON?.properties?.coordinateCount ??
     0;
 
-  const jsonPreview = JSON.stringify(
-    {
-      hospitalId: hospital?.id,
-      type: 'Feature',
-      geometry: { type: 'Polygon', coordinates: [`… ${ptCount} pts`] },
-    },
-    null,
-    2,
-  );
+  const hospName = hospital?.name || 'Hospital';
 
   return (
     <View style={s.root}>
       <StatusBar barStyle="light-content" backgroundColor={BG} />
+      {/* Background blobs */}
+      <View style={s.blob1} />
+      <View style={s.blob2} />
 
-      {/* ── Confetti dots (absolute, behind content) ── */}
-      <View style={StyleSheet.absoluteFill} pointerEvents="none">
-        {CONFETTI.map((d, i) => (
-          <ConfettiDot key={i} {...d} />
-        ))}
-      </View>
+      {/* Back button — fixed top-left overlay */}
+      {onBack && (
+        <TouchableOpacity
+          style={s.backBtn}
+          onPress={onBack}
+          activeOpacity={0.75}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+          <Text style={s.backBtnTxt}>‹  Back</Text>
+        </TouchableOpacity>
+      )}
 
-      <ScrollView
-        contentContainerStyle={s.scroll}
-        showsVerticalScrollIndicator={false}
-        bounces={false}>
+      <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
 
-        {/* ── Pulsing rings + checkmark ── */}
-        <View style={s.ringZone}>
-          <PulseRing size={260} delay={0}   color={PRIMARY} />
-          <PulseRing size={200} delay={400} color={ACCENT}  />
-          <PulseRing size={150} delay={800} color={PRIMARY} />
-
-          {/* Outer ring (120px) */}
-          <Animated.View
-            style={[
-              s.outerRing,
-              { transform: [{ scale: checkScale }], opacity: checkOpacity },
-            ]}>
-            {/* Inner green circle (90px) */}
-            <View style={s.innerCircle}>
+        {/* Checkmark circle */}
+        <Animated.View style={[s.checkWrap, { transform: [{ scale: checkScale }], opacity: checkOpacity }]}>
+          <View style={s.checkOuter}>
+            <View style={s.checkInner}>
               <Text style={s.checkmark}>✓</Text>
             </View>
-          </Animated.View>
-        </View>
+          </View>
+        </Animated.View>
 
-        {/* ── Title ── */}
-        <Animated.View style={[s.titleWrap, { opacity: fadeTitle }]}>
-          <Text style={s.titleMain}>Configuration Saved!</Text>
-          <Text style={s.titleSub}>
-            Polygon with <Text style={s.titleHighlight}>{ptCount} coordinates</Text> stored
+        {/* Text content */}
+        <Animated.View style={[s.textBlock, { opacity: contentOp, transform: [{ translateY: contentY }] }]}>
+          <Text style={s.heading}>Configuration Saved{'\n'}Successfully!</Text>
+          <Text style={s.sub}>
+            Polygon with {ptCount} coordinates saved for{'\n'}{hospName}
           </Text>
         </Animated.View>
 
-        {/* ── Hospital glassmorphism card ── */}
-        <Animated.View style={[s.hospCard, { opacity: fadeCard }]}>
-          <View style={s.hospCardInner}>
-            {/* Icon area */}
-            <View style={s.hospIconWrap}>
-              <Text style={s.hospIcon}>🏥</Text>
-            </View>
-            {/* Text */}
-            <View style={s.hospCardBody}>
-              <Text style={s.hospLbl}>CONFIGURED HOSPITAL</Text>
-              <Text style={s.hospName}>{hospital?.name}</Text>
-              <Text style={s.hospCode}>{hospital?.code}</Text>
-            </View>
+        {/* Info card */}
+        <Animated.View style={[s.infoCard, { opacity: contentOp }]}>
+          <View style={s.infoRow}>
+            <Text style={s.infoLbl}>HOSPITAL</Text>
+            <Text style={s.infoVal}>{hospName}</Text>
           </View>
-          {/* Success glow strip */}
-          <View style={s.hospGlowStrip} />
+          <View style={s.infoDivider} />
+          <View style={s.infoRow}>
+            <Text style={s.infoLbl}>COORDINATES</Text>
+            <Text style={[s.infoVal, { color: ACCENT }]}>{ptCount} points</Text>
+          </View>
+          {!!hospital?.code && (
+            <>
+              <View style={s.infoDivider} />
+              <View style={s.infoRow}>
+                <Text style={s.infoLbl}>HOSPITAL ID</Text>
+                <Text style={s.infoVal}>{hospital.code}</Text>
+              </View>
+            </>
+          )}
         </Animated.View>
 
-        {/* ── GeoJSON preview (collapsible) ── */}
-        <Animated.View style={[s.jsonSection, { opacity: fadeJson }]}>
+        {/* GeoJSON preview (collapsible) */}
+        <Animated.View style={[s.jsonSection, { opacity: contentOp }]}>
           <TouchableOpacity
-            style={s.jsonToggleRow}
+            style={s.jsonToggle}
             onPress={() => setJsonExpanded(v => !v)}
-            activeOpacity={0.7}>
-            <View style={s.jsonToggleLeft}>
-              <Text style={s.jsonDot}>{}</Text>
-              <Text style={s.jsonLbl}>GeoJSON Preview</Text>
-            </View>
-            <View style={[s.jsonChevWrap, jsonExpanded && s.jsonChevOpen]}>
-              <Text style={s.jsonChev}>›</Text>
-            </View>
+            activeOpacity={0.8}>
+            <Text style={s.jsonLbl}>📄  GeoJSON Preview</Text>
+            <Text style={s.jsonChev}>{jsonExpanded ? '▴' : '▾'}</Text>
           </TouchableOpacity>
-
           {jsonExpanded && (
             <View style={s.jsonBody}>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={s.jsonScroll}>
-                <Text style={s.jsonTxt} selectable>{jsonPreview}</Text>
-              </ScrollView>
+              <Text style={s.jsonTxt} selectable numberOfLines={8}>
+                {`{\n  "hospitalId": ${hospital?.id},\n  "type": "Feature",\n  "geometry": {\n    "type": "Polygon",\n    "coordinates": [ ... ${ptCount} pts ]\n  }\n}`}
+              </Text>
             </View>
           )}
         </Animated.View>
 
-        {/* ── Action buttons ── */}
-        <Animated.View style={[s.btnGroup, { opacity: fadeBtns }]}>
-          {/* Done — primary */}
-          <TouchableOpacity style={s.doneBtn} onPress={onDone} activeOpacity={0.85}>
-            <Text style={s.doneTxt}>Done</Text>
+        {/* Buttons */}
+        <Animated.View style={[s.btnGroup, { opacity: contentOp }]}>
+          {/* OK button — matches blueprint */}
+          <TouchableOpacity style={s.okBtn} onPress={onDone} activeOpacity={0.84}>
+            <Text style={s.okTxt}>OK</Text>
           </TouchableOpacity>
 
-          {/* View Polygon — ghost/outlined */}
+          {/* View Configured Hospital List */}
+          <TouchableOpacity style={s.listBtn} onPress={onViewList} activeOpacity={0.8}>
+            <Text style={s.listBtnTxt}>🏥  View Configured Hospital List</Text>
+          </TouchableOpacity>
+
+          {/* View Polygon */}
           {!!onViewPolygon && (
-            <TouchableOpacity
-              style={s.ghostBtn}
-              onPress={onViewPolygon}
-              activeOpacity={0.8}>
+            <TouchableOpacity style={s.ghostBtn} onPress={onViewPolygon} activeOpacity={0.8}>
               <Text style={s.ghostTxt}>View Polygon  →</Text>
             </TouchableOpacity>
           )}
@@ -301,188 +162,86 @@ export default function SuccessScreen({ hospital, geoJSON, onDone, onViewPolygon
   );
 }
 
-// ─── Styles ───────────────────────────────────────────────────────────────────
 const s = StyleSheet.create({
   root:   { flex: 1, backgroundColor: BG },
-  scroll: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 20, paddingTop: 50, paddingBottom: 48 },
+  scroll: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 24, paddingTop: 100, paddingBottom: 48 },
 
-  // Confetti
-  confettiDot: { position: 'absolute' },
-
-  // Pulse rings + checkmark area
-  ringZone: {
-    width: 280,
-    height: 280,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 28,
-  },
-  pulseRing: {
+  // Back button — fixed top-left
+  backBtn: {
     position: 'absolute',
-    borderWidth: 1.5,
-  },
-
-  // Double-ring checkmark
-  outerRing: {
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    borderWidth: 2,
-    borderColor: 'rgba(48,209,88,0.4)',
-    backgroundColor: 'rgba(48,209,88,0.08)',
+    top: Platform.OS === 'ios' ? 54 : 44,
+    left: 16,
+    zIndex: 20,
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-  },
-  innerCircle: {
-    width: 90,
-    height: 90,
-    borderRadius: 45,
-    backgroundColor: ACCENT,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: ACCENT,
-    shadowOpacity: 0.6,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 14,
-  },
-  checkmark: { color: TEXT1, fontSize: 46, fontWeight: '900', lineHeight: 56 },
-
-  // Title
-  titleWrap: { alignItems: 'center', marginBottom: 24 },
-  titleMain: {
-    color: TEXT1,
-    fontSize: 28,
-    fontWeight: '900',
-    textAlign: 'center',
-    letterSpacing: 0.2,
-  },
-  titleSub:       { color: TEXT2, fontSize: 14, textAlign: 'center', marginTop: 6 },
-  titleHighlight: { color: ACCENT, fontWeight: '700' },
-
-  // Hospital card (glassmorphism)
-  hospCard: {
-    width: '100%',
-    backgroundColor: SURFACE,
+    backgroundColor: 'rgba(16,43,82,0.90)',
     borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     borderWidth: 1,
     borderColor: BORDER,
-    overflow: 'hidden',
-    marginBottom: 14,
+    elevation: 6,
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
   },
-  hospCardInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 16,
-    gap: 14,
+  backBtnTxt: {
+    color: TEXT1,
+    fontSize: 15,
+    fontWeight: '700',
   },
-  hospIconWrap: {
-    width: 52,
-    height: 52,
-    borderRadius: 16,
-    backgroundColor: 'rgba(10,132,255,0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(10,132,255,0.3)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
+
+  blob1: { position: 'absolute', width: 320, height: 320, borderRadius: 160, backgroundColor: '#0D47A1', opacity: 0.2, top: -80, right: -80 },
+  blob2: { position: 'absolute', width: 200, height: 200, borderRadius: 100, backgroundColor: '#1565C0', opacity: 0.15, bottom: -40, left: -60 },
+
+  checkWrap:  { marginBottom: 28 },
+  checkOuter: {
+    width: 120, height: 120, borderRadius: 60,
+    backgroundColor: 'rgba(76,175,80,0.15)',
+    borderWidth: 2.5, borderColor: 'rgba(76,175,80,0.4)',
+    alignItems: 'center', justifyContent: 'center',
   },
-  hospIcon:     { fontSize: 24 },
-  hospCardBody: { flex: 1 },
-  hospLbl: {
-    color: TEXT3,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.5,
-    textTransform: 'uppercase',
-    marginBottom: 4,
-  },
-  hospName: { color: TEXT1, fontSize: 16, fontWeight: '800', marginBottom: 3 },
-  hospCode: { color: TEXT3, fontSize: 11, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
-  hospGlowStrip: {
-    height: 3,
+  checkInner: {
+    width: 88, height: 88, borderRadius: 44,
     backgroundColor: ACCENT,
-    opacity: 0.6,
+    alignItems: 'center', justifyContent: 'center',
+    shadowColor: ACCENT, shadowOpacity: 0.6, shadowRadius: 20, elevation: 12,
   },
+  checkmark: { color: TEXT1, fontSize: 48, fontWeight: '900', lineHeight: 56 },
 
-  // GeoJSON collapsible
-  jsonSection: {
-    width: '100%',
-    backgroundColor: SURFACE2,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: BORDER,
-    overflow: 'hidden',
-    marginBottom: 24,
-  },
-  jsonToggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-  },
-  jsonToggleLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  jsonDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: '#64D2FF',
-    // Note: fontSize 0 to hide text, visual dot from width/height
-    fontSize: 0,
-  },
-  jsonLbl: { color: '#64D2FF', fontSize: 13, fontWeight: '700' },
-  jsonChevWrap: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    backgroundColor: SURFACE,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: BORDER,
-  },
-  jsonChev:     { color: TEXT2, fontSize: 18, fontWeight: '700' },
-  jsonChevOpen: { transform: [{ rotate: '90deg' }] },
-  jsonBody: {
-    backgroundColor: '#060810',
-    borderTopWidth: 1,
-    borderTopColor: BORDER,
-    padding: 14,
-  },
-  jsonScroll: { maxHeight: 180 },
-  jsonTxt: {
-    color: '#80DEEA',
-    fontSize: 11,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-    lineHeight: 18,
-  },
+  textBlock: { alignItems: 'center', marginBottom: 24, width: '100%' },
+  heading:   { color: TEXT1, fontSize: 24, fontWeight: '900', textAlign: 'center', lineHeight: 32, marginBottom: 10 },
+  sub:       { color: TEXT2, fontSize: 14, textAlign: 'center', lineHeight: 22 },
 
-  // Buttons
+  infoCard: {
+    width: '100%', backgroundColor: CARD, borderRadius: 16,
+    borderWidth: 1, borderColor: BORDER, marginBottom: 14, overflow: 'hidden',
+  },
+  infoRow:     { paddingHorizontal: 16, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  infoLbl:     { color: TEXT3, fontSize: 11, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase' },
+  infoVal:     { color: TEXT1, fontSize: 14, fontWeight: '700' },
+  infoDivider: { height: 1, backgroundColor: BORDER },
+
+  jsonSection: { width: '100%', backgroundColor: CARD, borderRadius: 14, borderWidth: 1, borderColor: BORDER, overflow: 'hidden', marginBottom: 20 },
+  jsonToggle:  { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 13 },
+  jsonLbl:     { color: PRIMARY_LT, fontSize: 13, fontWeight: '800' },
+  jsonChev:    { color: TEXT2, fontSize: 14 },
+  jsonBody:    { backgroundColor: '#060C1A', padding: 12, borderTopWidth: 1, borderTopColor: BORDER },
+  jsonTxt:     { color: '#80DEEA', fontSize: 10, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', lineHeight: 17 },
+
   btnGroup: { width: '100%', gap: 12 },
-
-  doneBtn: {
-    height: 56,
-    borderRadius: 16,
-    backgroundColor: PRIMARY,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: PRIMARY,
-    shadowOpacity: 0.45,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 8,
+  okBtn: {
+    height: 52, borderRadius: 12,
+    backgroundColor: PRIMARY_LT,
+    alignItems: 'center', justifyContent: 'center',
+    shadowColor: PRIMARY_LT, shadowOpacity: 0.45, shadowRadius: 12, elevation: 7,
   },
-  doneTxt: { color: TEXT1, fontSize: 16, fontWeight: '800', letterSpacing: 0.5 },
+  okTxt: { color: TEXT1, fontSize: 18, fontWeight: '900', letterSpacing: 1 },
 
-  ghostBtn: {
-    height: 56,
-    borderRadius: 16,
-    borderWidth: 1.5,
-    borderColor: PRIMARY,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(10,132,255,0.07)',
-  },
-  ghostTxt: { color: PRIMARY, fontSize: 15, fontWeight: '800', letterSpacing: 0.3 },
+  listBtn:    { height: 50, borderRadius: 12, borderWidth: 1.5, borderColor: BORDER, backgroundColor: CARD, alignItems: 'center', justifyContent: 'center' },
+  listBtnTxt: { color: TEXT2, fontSize: 13, fontWeight: '700' },
+
+  ghostBtn:  { height: 48, borderRadius: 12, borderWidth: 1.5, borderColor: PRIMARY_LT, backgroundColor: 'rgba(33,150,243,0.07)', alignItems: 'center', justifyContent: 'center' },
+  ghostTxt:  { color: PRIMARY_LT, fontSize: 14, fontWeight: '700' },
 });

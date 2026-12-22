@@ -140,7 +140,7 @@ const PREVIEW_HTML = `<!DOCTYPE html>
 </html>`;
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
-export default function UnitSelectScreen({ session, onDone, onLogout }) {
+export default function UnitSelectScreen({ session, onDone, onLogout, onBack }) {
   const wvRef = useRef(null);
   const [ready,       setReady]       = useState(false);
   const [units,       setUnits]       = useState(null);
@@ -219,6 +219,24 @@ export default function UnitSelectScreen({ session, onDone, onLogout }) {
   return (
     <SafeAreaView style={s.root}>
       <StatusBar barStyle="light-content" backgroundColor={BG} />
+
+      {/* ── Header with back button ── */}
+      <View style={s.header}>
+        {onBack ? (
+          <TouchableOpacity
+            style={s.backBtn}
+            onPress={onBack}
+            activeOpacity={0.75}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Text style={s.backBtnTxt}>‹  Back</Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={s.backBtnPlaceholder} />
+        )}
+        <Text style={s.headerTitle}>Select Branch</Text>
+        <View style={s.backBtnPlaceholder} />
+      </View>
+
       <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView
           contentContainerStyle={s.scroll}
@@ -437,6 +455,41 @@ export default function UnitSelectScreen({ session, onDone, onLogout }) {
 const s = StyleSheet.create({
   flex: { flex: 1 },
   root: { flex: 1, backgroundColor: BG },
+
+  // Header
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: SURFACE,
+    borderBottomWidth: 1,
+    borderBottomColor: BORDER,
+    paddingHorizontal: 16,
+    paddingVertical: 35,
+  },
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: SURFACE2,
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: BORDER,
+  },
+  backBtnTxt: {
+    color: TEXT1,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  backBtnPlaceholder: { width: 80 },
+  headerTitle: {
+    color: TEXT1,
+    fontSize: 16,
+    fontWeight: '800',
+    letterSpacing: 0.3,
+  },
+
   loadingRoot: {
     flex: 1,
     backgroundColor: BG,

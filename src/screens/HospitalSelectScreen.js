@@ -122,7 +122,7 @@ function HospitalRow({ item, selected, configured, onPress }) {
 }
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
-export default function HospitalSelectScreen({ onSelect, configuredIds = [] }) {
+export default function HospitalSelectScreen({ onSelect, configuredIds = [], onBack }) {
   const [query,      setQuery]      = useState('');
   const [selectedId, setSelectedId] = useState(null);
 
@@ -154,6 +154,17 @@ export default function HospitalSelectScreen({ onSelect, configuredIds = [] }) {
 
         {/* Safe-area top padding */}
         <View style={{ height: Platform.OS === 'ios' ? 50 : 36 }} />
+
+        {/* Back button */}
+        {onBack && (
+          <TouchableOpacity
+            style={s.backBtn}
+            onPress={onBack}
+            activeOpacity={0.75}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Text style={s.backBtnTxt}>‹  Back</Text>
+          </TouchableOpacity>
+        )}
 
         {/* Cross / plus icon made from Views */}
         <View style={s.headerIconWrap}>
@@ -250,6 +261,26 @@ export default function HospitalSelectScreen({ onSelect, configuredIds = [] }) {
 const s = StyleSheet.create({
   flex:  { flex: 1 },
   root:  { flex: 1, backgroundColor: BG },
+
+  // Back button (inside header)
+  backBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    marginLeft: 16,
+    marginBottom: 10,
+    backgroundColor: 'rgba(255,255,255,0.15)',
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.25)',
+  },
+  backBtnTxt: {
+    color: TEXT1,
+    fontSize: 15,
+    fontWeight: '700',
+  },
 
   // Header gradient layers
   header: { overflow: 'hidden' },

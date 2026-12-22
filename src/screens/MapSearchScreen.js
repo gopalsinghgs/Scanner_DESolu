@@ -13,7 +13,9 @@ import React, { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  FlatList,
   Keyboard,
+  Modal,
   Platform,
   StatusBar,
   StyleSheet,
@@ -23,6 +25,7 @@ import {
   View,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
+import { HOSPITALS } from './HospitalSelectScreen';
 
 // ─── Design tokens ────────────────────────────────────────────────────────────
 const PRIMARY    = '#0A84FF';
@@ -158,16 +161,64 @@ export default function MapSearchScreen({ hospital, onConfirm, onBack }) {
   const [searching, setSrch]  = useState(false);
   const [error,     setError] = useState('');
 
+  // Hospital suggestions dropdown
+  const [suggestions, setSuggestions] = useState([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+
   const flyToResult = useCallback((lat, lon, label) => {
     wvRef.current?.injectJavaScript(
       `window.flyTo(${JSON.stringify(JSON.stringify({ lat, lon, label }))});true;`,
     );
   }, []);
 
+  // Filter hospitals from master list as suggestions
+  const handleQueryChange = useCallback(text => {
+    setQuery(text);
+    setError('');
+    if (text.trim().length >= 2) {
+      const q = text.toLowerCase();
+      const matches = HOSPITALS.filter(h =>
+        h.name.toLowerCase().includes(q) ||
+        h.city.toLowerCase().includes(q) ||
+        h.code.toLowerCase().includes(q),
+      ).slice(0, 5);
+      setSuggestions(matches);
+      setShowSuggestions(matches.length > 0);
+    } else {
+      setSuggestions([]);
+      setShowSuggestions(false);
+    }
+  }, []);
+
+  const pickSuggestion = useCallback(h => {
+    setQuery(h.name);
+    setShowSuggestions(false);
+    Keyboard.dismiss();
+    const r = { lat: h.latitude, lon: h.longitude, label: `${h.name}, ${h.city}` };
+    setResult(r);
+    flyToResult(r.lat, r.lon, r.label);
+  }, [flyToResult]);
+
   const search = useCallback(async () => {
     Keyboard.dismiss();
+    setShowSuggestions(false);
     if (!query.trim()) { return; }
     setError(''); setSrch(true);
+
+    // 1. Check master HOSPITALS list first (instant, no network)
+    const q = query.trim().toLowerCase();
+    const local = HOSPITALS.find(h =>
+      h.name.toLowerCase().includes(q) || h.city.toLowerCase().includes(q),
+    );
+    if (local) {
+      setSrch(false);
+      const r = { lat: local.latitude, lon: local.longitude, label: `${local.name}, ${local.city}` };
+      setResult(r);
+      flyToResult(r.lat, r.lon, r.label);
+      return;
+    }
+
+    // 2. Fall back to Nominatim geocoding
     const r = await geocode(query.trim());
     setSrch(false);
     if (!r) { setError('Location not found. Try a more specific name.'); return; }
@@ -228,13 +279,13 @@ export default function MapSearchScreen({ hospital, onConfirm, onBack }) {
             ref={inputRef}
             style={s.searchInput}
             value={query}
-            onChangeText={setQuery}
-            placeholder="Search a different location…"
+            onChangeText={handleQueryChange}
+            placeholder="Search hospital or location…"
             placeholderTextColor={TEXT3}
             returnKeyType="search"
             onSubmitEditing={search}
             onFocus={() => setInputFocused(true)}
-            onBlur={() => setInputFocused(false)}
+            onBlur={() => { setInputFocused(false); setTimeout(() => setShowSuggestions(false), 150); }}
           />
         </View>
         <TouchableOpacity style={s.searchBtn} onPress={search} activeOpacity={0.82}>
@@ -249,6 +300,28 @@ export default function MapSearchScreen({ hospital, onConfirm, onBack }) {
         <View style={s.errorBanner}>
           <Text style={s.errorIcon}>⚠</Text>
           <Text style={s.errorTxt}>{error}</Text>
+        </View>
+      )}
+
+      {/* ── Hospital suggestions dropdown ── */}
+      {showSuggestions && (
+        <View style={s.suggestionsWrap}>
+          {suggestions.map(h => (
+            <TouchableOpacity
+              key={h.id}
+              style={s.suggestionRow}
+              onPress={() => pickSuggestion(h)}
+              activeOpacity={0.8}>
+              <View style={s.suggestionIcon}>
+                <Text style={{ fontSize: 14 }}>🏥</Text>
+              </View>
+              <View style={s.suggestionBody}>
+                <Text style={s.suggestionName} numberOfLines={1}>{h.name}</Text>
+                <Text style={s.suggestionSub}>{h.city}  ·  {h.code}</Text>
+              </View>
+              <Text style={s.suggestionArrow}>›</Text>
+            </TouchableOpacity>
+          ))}
         </View>
       )}
 
@@ -469,6 +542,46 @@ const s = StyleSheet.create({
     letterSpacing: 0.5,
   },
   coordAddr: { color: TEXT2, fontSize: 11, marginTop: 3, lineHeight: 16 },
+
+  // Suggestions dropdown
+  suggestionsWrap: {
+    backgroundColor: SURFACE,
+    borderWidth: 1,
+    borderColor: BORDER,
+    borderRadius: 14,
+    marginHorizontal: 14,
+    marginTop: -4,
+    marginBottom: 8,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOpacity: 0.3,
+    shadowRadius: 10,
+    elevation: 8,
+    zIndex: 100,
+  },
+  suggestionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: BORDER,
+    gap: 12,
+  },
+  suggestionIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: 'rgba(10,132,255,0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(10,132,255,0.3)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  suggestionBody:  { flex: 1 },
+  suggestionName:  { color: TEXT1, fontSize: 13, fontWeight: '700' },
+  suggestionSub:   { color: TEXT3, fontSize: 11, marginTop: 2 },
+  suggestionArrow: { color: TEXT3, fontSize: 20 },
 
   // Footer
   footer: {

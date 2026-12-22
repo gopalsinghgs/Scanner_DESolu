@@ -298,7 +298,7 @@ export default function DrawPolygonScreen({ hospital, center, onSave, onBack }) 
       {/* ── Counter area ── */}
       <View style={s.counterArea}>
         <View style={s.counterTopRow}>
-          {/* large counter badge */}
+          {/* large counter badge — shows "count / 30 coordinates selected" matching blueprint */}
           <View style={[s.ptsBadge, canSave && s.ptsBadgeReady]}>
             <Text style={[s.ptsBadgeNum, canSave && s.ptsBadgeNumReady]}>{count}</Text>
             <Text style={[s.ptsBadgeLabel, canSave && s.ptsBadgeLabelReady]}>pts</Text>
@@ -306,6 +306,8 @@ export default function DrawPolygonScreen({ hospital, center, onSave, onBack }) 
 
           {/* status text */}
           <View style={s.statusWrap}>
+            {/* Blueprint label: "10 / 30 coordinates selected" */}
+            <Text style={s.coordCountLabel}>{count} / {POLY_MAX} coordinates selected</Text>
             <Text style={[s.statusTxt, canSave && s.statusTxtReady]}>{statusMsg}</Text>
           </View>
         </View>
@@ -470,6 +472,7 @@ const s = StyleSheet.create({
   statusWrap: { flex: 1 },
   statusTxt: { color: TEXT2, fontSize: 13, lineHeight: 18 },
   statusTxtReady: { color: ACCENT, fontWeight: '700' },
+  coordCountLabel: { color: TEXT1, fontSize: 12, fontWeight: '700', marginBottom: 3 },
 
   // Progress bar
   progRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

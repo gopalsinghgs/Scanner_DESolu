@@ -1,164 +1,292 @@
-/**
- * App.js  —  Root navigator
+﻿/**
+ * App.js  -  Root navigator
  *
- * ADMIN CONFIGURATION FLOW (6 steps, runs at first launch / when admin taps "Configure"):
- * ─────────────────────────────────────────────────────────────────────────────
- *  Step 1 · AdminLoginScreen      Login with Admin Access
- *  Step 2 · HospitalSelectScreen  Select Hospital Location
- *  Step 3 · MapSearchScreen       Open Map & Search Location
- *  Step 4 · DrawPolygonScreen     Tap on Map to Draw Polygon  (10–30 pts)
- *  Step 5 · ReviewPolygonScreen   Review Polygon & Save
- *  Step 6 · SuccessScreen         Configuration Saved Successfully
+ * ENTRY POINT: LoginScreen (unified single login — Admin tab + Staff tab)
  *
- * After the admin flow the app continues to the regular user flow:
- *  UnitSelectScreen → MapScreen (QR scan geo-fence)
+ * ADMIN PATH (Hospital Polygon Config - 11 Steps from blueprint image 1):
+ *   login(admin tab) -> menu -> coordinateConfig -> selectHospital
+ *         -> mapSearch -> drawPolygon -> reviewPolygon -> success
+ *         -> configuredList (steps 9-10-11)
+ *
+ * STAFF PATH (QR By Location - 4 Steps from blueprint images 2+3):
+ *   login(staff tab) -> staffMenu -> qrByLocation
+ *     Step 1 / Step 2    Step 3       Step 4
+ *
+ * The old AppEntryScreen, AdminLoginScreen, StaffSplashScreen, and
+ * StaffLoginScreen are still imported for any legacy use but are no longer
+ * the primary entry point. The unified LoginScreen handles both roles.
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { StatusBar }  from 'react-native';
+import { StatusBar } from 'react-native';
 
-// ── Admin 6-step flow ────────────────────────────────────────────────────────
-import AdminLoginScreen      from './src/screens/AdminLoginScreen';
-import HospitalSelectScreen  from './src/screens/HospitalSelectScreen';
-import MapSearchScreen       from './src/screens/MapSearchScreen';
-import DrawPolygonScreen     from './src/screens/DrawPolygonScreen';
-import ReviewPolygonScreen   from './src/screens/ReviewPolygonScreen';
-import SuccessScreen         from './src/screens/SuccessScreen';
+// Entry screen
+import AppEntryScreen               from './src/screens/AppEntryScreen';
 
-// ── Regular user flow ────────────────────────────────────────────────────────
-import LoginScreen           from './src/screens/LoginScreen';
-import UnitSelectScreen      from './src/screens/UnitSelectScreen';
-import MapScreen             from './src/screens/MapScreen';
-import QRScannerScreen       from './src/screens/QRScannerScreen';
-import WebViewScreen         from './src/screens/WebViewScreen';
-import ResultScreen          from './src/screens/ResultScreen';
+// Admin / main flow
+import AdminLoginScreen             from './src/screens/AdminLoginScreen';
+import MenuScreen                   from './src/screens/MenuScreen';
+import CoordinateConfigScreen       from './src/screens/CoordinateConfigScreen';
+import HospitalSelectScreen         from './src/screens/HospitalSelectScreen';
+import MapSearchScreen              from './src/screens/MapSearchScreen';
+import DrawPolygonScreen            from './src/screens/DrawPolygonScreen';
+import ReviewPolygonScreen          from './src/screens/ReviewPolygonScreen';
+import SuccessScreen                from './src/screens/SuccessScreen';
+import ConfiguredHospitalListScreen from './src/screens/ConfiguredHospitalListScreen';
+import QRGeneratorScreen            from './src/screens/QRGeneratorScreen';
 
-import { clearSession }                       from './src/services/AuthService';
-import { startBackgroundGPS, stopBackgroundGPS } from './src/services/BackgroundGPS';
+// Staff QR by Location flow
+import StaffSplashScreen            from './src/screens/StaffSplashScreen';
+import StaffLoginScreen             from './src/screens/StaffLoginScreen';
+import StaffMenuScreen              from './src/screens/StaffMenuScreen';
+import QRByLocationScreen           from './src/screens/QRByLocationScreen';
 
+// Regular user flow
+import LoginScreen                  from './src/screens/LoginScreen';
+import LocationVerificationScreen   from './src/screens/LocationVerificationScreen';
+import UnitSelectScreen             from './src/screens/UnitSelectScreen';
+import MapScreen                    from './src/screens/MapScreen';
+import QRScannerScreen              from './src/screens/QRScannerScreen';
+import WebViewScreen                from './src/screens/WebViewScreen';
+import ResultScreen                 from './src/screens/ResultScreen';
 
-
-const toURL = val => {
-  const t = (val || '').trim();
-  if (!t)                           { return null; }
-  if (/^https?:\/\//i.test(t))      { return t; }
-  if (/^[\w-]+(\.[\w-]+)+/.test(t)) { return `https://${t}`; }
-  return null;
-};
+import { clearSession }                           from './src/services/AuthService';
+import { startBackgroundGPS, stopBackgroundGPS }  from './src/services/BackgroundGPS';
 
 export default function App() {
-  // ── Admin flow state ───────────────────────────────────────────────────────
-  const [screen,     setScreen]     = useState('adminLogin');  // start with admin flow
-  const [adminSess,  setAdminSess]  = useState(null);
-  const [selHosp,    setSelHosp]    = useState(null);     // chosen hospital object
-  const [mapCenter,  setMapCenter]  = useState(null);     // { lat, lon, label }
-  const [rawCoords,  setRawCoords]  = useState([]);       // [[lat,lon],...]
-  const [savedGeo,   setSavedGeo]   = useState(null);     // saved GeoJSON
-  const [configIds,  setConfigIds]  = useState([]);       // already-configured hospital ids
+  // APP STARTS AT UNIFIED LOGIN SCREEN
+  const [screen,       setScreen]       = useState('login');
 
-  // ── User flow state ────────────────────────────────────────────────────────
-  const [session,  setSession]  = useState(null);
-  const [access,   setAccess]   = useState(null);
-  const [openURL,  setOpenURL]  = useState(null);
-  const [scannedValue,   setScannedValue]   = useState(null);
-  const [scannedLocation,setScannedLocation]= useState(null);
-  const [lastRawQR,      setLastRawQR]      = useState(null);
+  // Admin / main flow state
+  const [adminSess,    setAdminSess]    = useState(null);
+  const [selHosp,      setSelHosp]      = useState(null);
+  const [mapCenter,    setMapCenter]    = useState(null);
+  const [rawCoords,    setRawCoords]    = useState([]);
+  const [savedGeo,     setSavedGeo]     = useState(null);
+  const [configIds,    setConfigIds]    = useState([]);
 
-  // ── GPS: only while map is active ─────────────────────────────────────────
+  // Staff flow state
+  const [staffSession, setStaffSession] = useState(null);
+
+  // Regular user flow state
+  const [session,         setSession]         = useState(null);
+  const [access,          setAccess]          = useState(null);
+  const [openURL,         setOpenURL]         = useState(null);
+  const [scannedValue,    setScannedValue]    = useState(null);
+  const [scannedLocation, setScannedLocation] = useState(null);
+  const [lastRawQR,       setLastRawQR]       = useState(null);
+
+  // GPS lifecycle
   useEffect(() => {
-    if (screen === 'map') {
+    if (['map', 'locationVerify', 'qrByLocation'].includes(screen)) {
       startBackgroundGPS();
       return () => stopBackgroundGPS();
     }
   }, [screen]);
 
-  // ── ADMIN FLOW ─────────────────────────────────────────────────────────────
+  // =========================================================================
+  //  ENTRY SCREEN (legacy — kept for back-compat but no longer the start)
+  // =========================================================================
+  const onChooseAdmin = useCallback(() => setScreen('adminLogin'), []);
+  const onChooseStaff = useCallback(() => setScreen('staffSplash'), []);
 
-  // Step 1 → 2
+  // =========================================================================
+  //  UNIFIED LOGIN SCREEN — routes Admin vs Staff from a single form
+  // =========================================================================
+
+  // Called when Admin tab login succeeds inside LoginScreen
+  const onUnifiedAdminLogin = useCallback(sess => {
+    setAdminSess(sess);
+    setScreen('menu');
+  }, []);
+
+  // Called when Staff tab login succeeds inside LoginScreen
+  const onUnifiedStaffLogin = useCallback(sess => {
+    setStaffSession(sess);
+    setScreen('staffMenu');   // Step 3: Staff Menu → QR Code By Location
+  }, []);
+
+  // =========================================================================
+  //  ADMIN FLOW (Steps 1-11)
+  // =========================================================================
+
+  // Step 1 Admin Login -> Step 2 Menu
   const onAdminLogin = useCallback(sess => {
     setAdminSess(sess);
-    setScreen('selectHospital');
+    setScreen('menu');
   }, []);
 
-  // Step 2 → 3
-  const onHospitalSelect = useCallback(hosp => {
-    setSelHosp(hosp);
-    setScreen('mapSearch');
+  // Step 2 Menu navigation
+  const onMenuNavigate = useCallback(key => {
+    switch (key) {
+      case 'coordinateConfig': setScreen('coordinateConfig'); break;
+      case 'qrGenerator':      setScreen('qrGenerator');      break;
+      case 'qrByLocation':     setScreen('qrByLocation');     break;
+      default: break;
+    }
   }, []);
 
-  // Step 3 → 4
-  const onLocationConfirm = useCallback((lat, lon, label) => {
-    setMapCenter({ lat, lon, label });
-    setScreen('drawPolygon');
+  const onMenuLogout = useCallback(() => {
+    setAdminSess(null);
+    setScreen('login');
   }, []);
 
-  // Step 4 → 5
-  const onPolygonSave = useCallback(coords => {
-    setRawCoords(coords);
-    setScreen('reviewPolygon');
+  // Steps 3-11
+  const onProceedFromConfig = useCallback(action => {
+    if (action === 'viewList') { setScreen('configuredList'); }
+    else                       { setScreen('selectHospital'); }
   }, []);
 
-  // Step 5 "Edit" → 4
-  const onEditPolygon = useCallback(() => setScreen('drawPolygon'), []);
+  const onHospitalSelect  = useCallback(hosp => { setSelHosp(hosp); setScreen('mapSearch'); }, []);
+  const onLocationConfirm = useCallback((lat, lon, label) => { setMapCenter({ lat, lon, label }); setScreen('drawPolygon'); }, []);
+  const onPolygonSave     = useCallback(coords => { setRawCoords(coords); setScreen('reviewPolygon'); }, []);
+  const onEditPolygon     = useCallback(() => setScreen('drawPolygon'), []);
 
-  // Step 5 "Save" → 6
   const onReviewSave = useCallback(geo => {
     setSavedGeo(geo);
     setConfigIds(prev => prev.includes(selHosp?.id) ? prev : [...prev, selHosp?.id]);
     setScreen('success');
   }, [selHosp]);
 
-  // Step 6 "Done" → back to select hospital (admin can configure next hospital)
-  const onSuccessDone = useCallback(() => {
-    setSelHosp(null);
-    setMapCenter(null);
-    setRawCoords([]);
-    setScreen('selectHospital');
+  const onSuccessDone        = useCallback(() => { setSelHosp(null); setMapCenter(null); setRawCoords([]); setScreen('selectHospital'); }, []);
+  const onViewPolygon        = useCallback(() => setScreen('reviewPolygon'), []);
+  const onViewConfiguredList = useCallback(() => setScreen('configuredList'), []);
+
+  // Back button - return to whichever menu is active
+  const backToActiveMenu = useCallback(() => {
+    if (staffSession) { setScreen('staffMenu'); }
+    else              { setScreen('menu');      }
+  }, [staffSession]);
+
+  // =========================================================================
+  //  STAFF FLOW (Steps 1-4)
+  // =========================================================================
+
+  // Step 1: Staff Splash
+  const onStaffLoginPress = useCallback(() => setScreen('staffLogin'), []);
+  const onQuickScan       = useCallback(() => setScreen('scanner'), []);
+
+  // Step 2: Staff Login success -> Step 3 Staff Menu
+  const onStaffLoginSuccess = useCallback(sess => {
+    setStaffSession(sess);
+    setScreen('staffMenu');   // Step 3: Staff Menu (simplified - only QR By Location)
   }, []);
 
-  // Step 6 "View Polygon" → review
-  const onViewPolygon = useCallback(() => setScreen('reviewPolygon'), []);
-
-  // ── USER FLOW ──────────────────────────────────────────────────────────────
-  const handleLoginSuccess = useCallback(sess => { setSession(sess); setScreen('units'); }, []);
-  const handleAccessDone   = useCallback(acc  => { setAccess(acc);   setScreen('map');   }, []);
-  const handleLogout       = useCallback(() => {
-    setSession(null); setAccess(null); clearSession(); setScreen('login');
+  // Step 3: Staff Menu - only "QR Code By Location" is shown
+  // onStaffMenuNavigate is kept for coordinateConfig access from staffMenu if needed
+  const onStaffMenuNavigate = useCallback(key => {
+    switch (key) {
+      case 'qrByLocation':     setScreen('qrByLocation');    break;
+      case 'coordinateConfig': setScreen('coordinateConfig'); break;
+      case 'qrGenerator':      setScreen('qrGenerator');     break;
+      default: break;
+    }
   }, []);
 
-  const goToScanner = useCallback(() => {
-    setScannedValue(null); setScannedLocation(null); setOpenURL(null); setScreen('scanner');
+  // Staff QR By Location direct handler (from StaffMenuScreen)
+  const onStaffQRByLocation = useCallback(() => {
+    setScreen('qrByLocation');
   }, []);
 
-  const handleScanned = useCallback(raw => {
+  const onStaffMenuLogout = useCallback(() => {
+    setStaffSession(null);
+    setScreen('login');
+  }, []);
+
+  // QR scanned result
+  const handleStaffQRScanned = useCallback(raw => {
     setScannedValue(raw); setLastRawQR(raw);
     const url = (raw || '').trim();
     setScreen(/^https?:\/\//i.test(url) ? 'map' : 'result');
   }, []);
 
-  const goToMap = useCallback(() => {
-    setScreen('map'); setScannedValue(null); setScannedLocation(null); setOpenURL(null);
+  // =========================================================================
+  //  REGULAR USER FLOW
+  // =========================================================================
+
+  const handleLoginSuccess     = useCallback(sess => { setSession(sess); setScreen('locationVerify'); }, []);
+  const handleLocationVerified = useCallback(() => setScreen('units'), []);
+  const handleAccessDone       = useCallback(acc  => { setAccess(acc); setScreen('map'); }, []);
+  const handleLogout           = useCallback(() => { setSession(null); setAccess(null); clearSession(); setScreen('login'); }, []);
+  const goToScanner            = useCallback(() => { setScannedValue(null); setScannedLocation(null); setOpenURL(null); setScreen('scanner'); }, []);
+
+  const handleScanned = useCallback(raw => {
+    setScannedValue(raw); setLastRawQR(raw);
+    setScreen(/^https?:\/\//i.test((raw || '').trim()) ? 'map' : 'result');
   }, []);
 
-  const handleOpenURL = useCallback(url => { if (url) { setOpenURL(url); setScreen('browser'); } }, []);
+  const goToMap          = useCallback(() => { setScreen('map'); setScannedValue(null); setScannedLocation(null); setOpenURL(null); }, []);
+  const handleOpenURL    = useCallback(url => { if (url) { setOpenURL(url); setScreen('browser'); } }, []);
   const handleQRDismissed = useCallback(() => setLastRawQR(null), []);
   const openAsLink = useCallback(() => {
     const url = scannedValue?.trim();
     if (url) { setOpenURL(/^https?:\/\//i.test(url) ? url : `https://${url}`); setScreen('browser'); }
   }, [scannedValue]);
 
+  // Active session (staff > admin > regular)
+  const activeSession = staffSession ?? adminSess ?? session;
+
   return (
     <>
       <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
 
-      {/* ── ADMIN FLOW (Steps 1–6) ─────────────────────────────────────── */}
+      {/* ================================================================
+          UNIFIED LOGIN SCREEN  (single screen, Admin tab + Staff tab)
+          This is the actual entry point of the app.
+          Admin tab → onUnifiedAdminLogin → menu (admin polygon flow)
+          Staff tab → onUnifiedStaffLogin → staffMenu → qrByLocation
+      ================================================================ */}
+      {screen === 'login' && (
+        <LoginScreen
+          onAdminLoginSuccess={onUnifiedAdminLogin}
+          onStaffLoginSuccess={onUnifiedStaffLogin}
+        />
+      )}
+
+      {/* ================================================================
+          LEGACY ENTRY SCREEN - Choose Admin or Staff
+          (kept for back-compat; no longer the start screen)
+      ================================================================ */}
+      {screen === 'entry' && (
+        <AppEntryScreen
+          onAdminLogin={onChooseAdmin}
+          onStaffLogin={onChooseStaff}
+        />
+      )}
+
+      {/* ================================================================
+          ADMIN LOGIN (Step 1 - image 1)
+          DreamSol + "Admin Login" + username/password + Login button
+      ================================================================ */}
       {screen === 'adminLogin' && (
         <AdminLoginScreen onLoginSuccess={onAdminLogin} />
+      )}
+
+      {/* ================================================================
+          ADMIN MENU (Step 2 - image 1)
+          DreamSol drawer with Coordinate Configuration highlighted
+      ================================================================ */}
+      {screen === 'menu' && (
+        <MenuScreen
+          session={adminSess}
+          onNavigate={onMenuNavigate}
+          onLogout={onMenuLogout}
+        />
+      )}
+
+      {/* Steps 3-8: Coordinate Config Flow */}
+      {screen === 'coordinateConfig' && (
+        <CoordinateConfigScreen
+          onProceed={onProceedFromConfig}
+          onBack={backToActiveMenu}
+          configuredCount={configIds.length}
+        />
       )}
       {screen === 'selectHospital' && (
         <HospitalSelectScreen
           onSelect={onHospitalSelect}
           configuredIds={configIds}
+          onBack={() => setScreen('coordinateConfig')}
         />
       )}
       {screen === 'mapSearch' && (
@@ -191,18 +319,90 @@ export default function App() {
           geoJSON={savedGeo}
           onDone={onSuccessDone}
           onViewPolygon={onViewPolygon}
+          onViewList={onViewConfiguredList}
+          onBack={() => setScreen('reviewPolygon')}
+        />
+      )}
+      {/* Steps 9-10-11 */}
+      {screen === 'configuredList' && (
+        <ConfiguredHospitalListScreen
+          onBack={() => setScreen('coordinateConfig')}
+          configuredIds={configIds}
+        />
+      )}
+      {screen === 'qrGenerator' && (
+        <QRGeneratorScreen onBack={backToActiveMenu} />
+      )}
+
+      {/* ================================================================
+          STAFF FLOW - Steps 1-4 (blueprint images 2+3)
+      ================================================================ */}
+
+      {/* Step 1: FACILITY OPS splash - Staff Login / Quick Scan */}
+      {screen === 'staffSplash' && (
+        <StaffSplashScreen
+          onStaffLogin={onStaffLoginPress}
+          onQuickScan={onQuickScan}
         />
       )}
 
-      {/* ── USER FLOW ──────────────────────────────────────────────────── */}
-      {screen === 'login' && (
-        <LoginScreen onLoginSuccess={handleLoginSuccess} />
+      {/* Step 2: Staff Login form
+          - Staff ID/Email field (staff.jones@facilityops.com)
+          - Password field + eye toggle
+          - Log In button
+          - After login: green "Login Successful!" badge
+          - Respective Unit Assigned: Staff name + Hospital name */}
+      {screen === 'staffLogin' && (
+        <StaffLoginScreen
+          onLoginSuccess={onStaffLoginSuccess}
+          onBack={() => setScreen('staffSplash')}
+        />
+      )}
+
+      {/* Step 3: Simplified Staff Menu - only shows "QR Code By Location"
+          This matches the image: menu with ONE prominent QR By Location button
+          Tapping it goes to Step 4 (QRByLocationScreen) */}
+      {screen === 'staffMenu' && (
+        <StaffMenuScreen
+          session={staffSession}
+          onQRByLocation={onStaffQRByLocation}
+          onLogout={onStaffMenuLogout}
+          onBack={() => setScreen('login')}
+        />
+      )}
+
+      {/* Step 4: QR Code By Location
+          - Silent polygon coordinate check
+          - Match: "Ready to Scan" + green badges + live camera + scan QR -> open link
+          - No match: "Error: Outside Unit Perimeter" banner +
+                      "Location Verification Failed" modal +
+                      "Action halted: Location mismatch" footer */}
+      {screen === 'qrByLocation' && (
+        <QRByLocationScreen
+          session={activeSession}
+          assignedUnit={activeSession?.assignedUnit ?? null}
+          onScanned={handleStaffQRScanned}
+          onOpenURL={handleOpenURL}
+          onBack={backToActiveMenu}
+        />
+      )}
+
+      {/* ================================================================
+          REGULAR USER FLOW
+      ================================================================ */}
+      {screen === 'locationVerify' && (
+        <LocationVerificationScreen
+          session={session}
+          onVerified={handleLocationVerified}
+          onLogout={handleLogout}
+        />
       )}
       {screen === 'units' && (
         <UnitSelectScreen
           session={session}
           onDone={handleAccessDone}
           onLogout={handleLogout}
+          onBack={() => setScreen('locationVerify')}
         />
       )}
       {screen === 'map' && (
@@ -213,6 +413,8 @@ export default function App() {
           onQRResultDismissed={handleQRDismissed}
           accessRole={access?.role ?? null}
           accessUnits={access?.units ?? []}
+          userSession={session}
+          onBack={() => setScreen('units')}
         />
       )}
       {screen === 'scanner' && (
@@ -233,78 +435,3 @@ export default function App() {
     </>
   );
 }
-
-
-
-
-
-// import React from 'react';
-// import {
-//   View,
-//   StyleSheet,
-//   StatusBar,
-//   SafeAreaView,
-// } from 'react-native';
-
-// import WebView from 'react-native-webview';
-
-// const App = () => {
-//   const mapUrl =
-//     'https://www.google.com/maps/d/u/1/embed?mid=1LBf5nNiOqlz6lwRIUpzq6Jka4jyxixQy';
-
-//   return (
-//     <SafeAreaView style={styles.container}>
-//       <StatusBar
-//         backgroundColor="#ffffff"
-//         barStyle="dark-content"
-//       />
-
-//       <View style={styles.mapContainer}>
-//         <WebView
-//           source={{ uri: mapUrl }}
-//           style={styles.webview}
-//           javaScriptEnabled={true}
-//           domStorageEnabled={true}
-//           scalesPageToFit={true}
-//           startInLoadingState={true}
-//           allowsFullscreenVideo={true}
-//           mixedContentMode="always"
-//           originWhitelist={['*']}
-//           setSupportMultipleWindows={false}
-//         />
-//       </View>
-//     </SafeAreaView>
-//   );
-// };
-
-// const styles = StyleSheet.create({
-//   container: {
-//     flex: 1,
-//     backgroundColor: '#ffffff',
-//   },
-
-//   mapContainer: {
-//     flex: 1,
-//     margin: 10,
-//     borderRadius: 12,
-//     overflow: 'hidden',
-
-//     elevation: 4,
-
-//     shadowColor: '#000',
-//     shadowOffset: {
-//       width: 0,
-//       height: 2,
-//     },
-//     shadowOpacity: 0.15,
-//     shadowRadius: 4,
-//   },
-
-//   webview: {
-//     flex: 1,
-//     backgroundColor: '#ffffff',
-//   },
-// });
-
-// export default App;
-

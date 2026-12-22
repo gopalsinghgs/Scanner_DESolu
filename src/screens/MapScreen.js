@@ -92,6 +92,17 @@ import {
   loadSelection,
   saveSelection,
 } from '../services/SelectionService';
+import {
+  getHospitalForUser,
+  resolveQRToken,
+} from '../services/HospitalConfigService';
+import {
+  verifyLocation,
+  verifyLocationAgainstPolygon,
+  haversineMetres,
+  formatDistance,
+} from '../services/GeoVerificationService';
+import { loadPolygons } from '../services/PolygonService';
 import AdminScreen from './AdminScreen';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -988,8 +999,8 @@ function QRResultSheet({ result, onOpen, onDismiss }) {
       {!inside && (
         <View style={S.blockedBox}>
           <Text style={S.blockedTxt}>
-            🚫  You are {fmtDist(result.distance)} away from the required zone.
-            {'\n'}Move closer to scan this QR code.
+            {result.outsideMessage ||
+              `🚫  You are ${fmtDist(result.distance)} away from the required zone.${'\n'}Move closer to scan this QR code.`}
           </Text>
         </View>
       )}
@@ -1022,6 +1033,8 @@ export default function MapScreen({
   onQRResultDismissed,
   accessRole,
   accessUnits,
+  userSession,
+  onBack,
 }) {
   const wvRef       = useRef(null);
   const mapReady    = useRef(false);
@@ -1115,15 +1128,131 @@ export default function MapScreen({
     let userAddress = null;
     if (userLat != null) { userAddress = await reverseGeocode(userLat, userLon); }
 
-    // Try to match a configured admin zone for this URL
+    // ── STEP 1: Check qr_location_verification_enabled flag ──────────────
+    // This is INDEPENDENT from the mobile_app check that runs at login.
+    const username = userSession?.username || '';
+    let qrFlagEnabled = true;  // default: enforce location check
+    let hospitalCfg   = null;
+    let hospitalPolygon = null;
+
+    try {
+      hospitalCfg = await getHospitalForUser(username);
+      if (hospitalCfg) {
+        qrFlagEnabled = hospitalCfg.qr_location_verification_enabled !== false;
+      }
+      // Try to load the hospital's saved polygon for precise point-in-polygon check
+      if (hospitalCfg) {
+        const polys = await loadPolygons();
+        const poly  = polys.find(p => String(p.hospitalId) === String(hospitalCfg.hospitalId));
+        if (poly?.geometry?.coordinates?.length >= 3) {
+          hospitalPolygon = poly.geometry.coordinates;
+        }
+      }
+    } catch {}
+
+    // ── STEP 2: If qr_location_verification_enabled is false, bypass geo-fence ──
+    if (!qrFlagEnabled) {
+      // Skip location check entirely for QR scan
+      let resultUrl = parsed?.url ?? null;
+      setQrResult({
+        url:         resultUrl,
+        zoneName:    hospitalCfg?.hospitalName ?? null,
+        radius:      hospitalCfg?.radius ?? null,
+        distance:    0,
+        isInside:    true,
+        gpsAccuracy: gpsAcc,
+        userAddress,
+        qrFlagDisabled: true,
+      });
+      setTappedPoint(null);
+      await logScan({
+        qrValue: raw, qrUrl: resultUrl,
+        userLocation: userLat != null ? { latitude: userLat, longitude: userLon, accuracy: gpsAcc, address: userAddress } : null,
+        matchedZone: null, distanceToZone: 0, isInsideZone: true, result: 'OPENED',
+      });
+      return;
+    }
+
+    // ── STEP 3: GPS-based verification for QR code (independent check) ────
+    // Priority: hospital polygon > hospital radius config > unit access > admin zones
+
+    // 3a. Try hospital polygon (most precise — point-in-polygon)
+    if (hospitalPolygon && userLat != null) {
+      const { isPointInPolygon } = await import('../services/GeoVerificationService');
+      const insidePoly = isPointInPolygon(userLat, userLon, hospitalPolygon);
+      let cLat = 0, cLon = 0;
+      hospitalPolygon.forEach(([la, lo]) => { cLat += la; cLon += lo; });
+      cLat /= hospitalPolygon.length;
+      cLon /= hospitalPolygon.length;
+      const distance = Math.round(haversineMetres(userLat, userLon, cLat, cLon));
+
+      await logScan({
+        qrValue: raw, qrUrl: parsed?.url ?? null,
+        userLocation: { latitude: userLat, longitude: userLon, accuracy: gpsAcc, address: userAddress },
+        matchedZone: { id: `hosp_${hospitalCfg?.hospitalId}`, name: hospitalCfg?.hospitalName ?? 'Hospital', latitude: cLat, longitude: cLon, radius: hospitalCfg?.radius ?? 0 },
+        distanceToZone: distance, isInsideZone: insidePoly,
+        result: insidePoly ? 'OPENED' : 'OUTSIDE',
+      });
+
+      if (insidePoly && parsed?.url) {
+        cmd({ action: 'showZone', lat: cLat, lon: cLon, name: hospitalCfg?.hospitalName ?? 'Hospital', radius: hospitalCfg?.radius ?? 300, uLat: userLat, uLon: userLon });
+      }
+
+      setQrResult({
+        url:         parsed?.url ?? null,
+        zoneName:    hospitalCfg?.hospitalName ?? 'Configured Hospital',
+        radius:      hospitalCfg?.radius ?? 0,
+        distance,
+        isInside:    insidePoly,
+        gpsAccuracy: gpsAcc,
+        userAddress,
+        outsideMessage: !insidePoly
+          ? `You are not within the permitted location of this hospital. Please visit the hospital premises to scan this QR code.`
+          : null,
+      });
+      setTappedPoint(null);
+      return;
+    }
+
+    // 3b. Hospital radius config check
+    if (hospitalCfg && userLat != null) {
+      const distance = Math.round(haversineMetres(userLat, userLon, hospitalCfg.latitude, hospitalCfg.longitude));
+      const insideRadius = distance <= (hospitalCfg.radius ?? 300);
+
+      await logScan({
+        qrValue: raw, qrUrl: parsed?.url ?? null,
+        userLocation: { latitude: userLat, longitude: userLon, accuracy: gpsAcc, address: userAddress },
+        matchedZone: { id: `hosp_${hospitalCfg.hospitalId}`, name: hospitalCfg.hospitalName, latitude: hospitalCfg.latitude, longitude: hospitalCfg.longitude, radius: hospitalCfg.radius },
+        distanceToZone: distance, isInsideZone: insideRadius,
+        result: insideRadius ? 'OPENED' : 'OUTSIDE',
+      });
+
+      if (insideRadius && parsed?.url) {
+        const hex = generateHexVertices(hospitalCfg.latitude, hospitalCfg.longitude, hospitalCfg.radius);
+        cmd({ action: 'showZone', lat: hospitalCfg.latitude, lon: hospitalCfg.longitude, name: hospitalCfg.hospitalName, radius: hospitalCfg.radius, hex, uLat: userLat, uLon: userLon });
+      }
+
+      setQrResult({
+        url:         parsed?.url ?? null,
+        zoneName:    hospitalCfg.hospitalName,
+        radius:      hospitalCfg.radius,
+        distance,
+        isInside:    insideRadius,
+        gpsAccuracy: gpsAcc,
+        userAddress,
+        outsideMessage: !insideRadius
+          ? `You are not within the permitted location of this hospital. Please visit the hospital premises to scan this QR code.`
+          : null,
+      });
+      setTappedPoint(null);
+      return;
+    }
+
+    // ── STEP 4: Fallback — original logic (admin zones + unit access) ────
     const zones  = await loadZones();
     const active = zones.filter(z => z.active);
     let matchedZone = null;
 
-    // ── UNIT-ACCESS GEO-FENCE (post-login CXO / Management selection) ──────
-    // When unit(s) were selected on the UnitSelectScreen, the scan verdict
-    // is decided ONLY by those unit coordinates — the user must be inside
-    // one of the selected units' radii. Admin zones are ignored in that case.
     const accUnits = Array.isArray(accessUnits) ? accessUnits : [];
     if (accUnits.length) {
       let nearest = null, best = Infinity;
@@ -1141,7 +1270,6 @@ export default function MapScreen({
         radius:    nearest.allowedRadius ?? 150,
       } : null;
     } else if (parsed?.url) {
-      // 1. URL hostname match
       try {
         const hostname = new URL(parsed.url).hostname;
         matchedZone = active.find(z => {
@@ -1150,17 +1278,13 @@ export default function MapScreen({
       } catch {}
     }
     if (!matchedZone && userLat != null) {
-      // 2. Nearest zone within any radius
       for (const z of active) {
         const d = haversine(userLat, userLon, z.latitude, z.longitude);
         if (d <= z.radius) { matchedZone = z; break; }
       }
     }
 
-    // Also check QR-embedded location as a fallback zone
     const qrLoc = parsed?.location ?? null;
-
-    // Determine the geo-fence zone to use
     const fenceZone = matchedZone ?? (qrLoc ? {
       latitude:  qrLoc.latitude,
       longitude: qrLoc.longitude,
@@ -1170,57 +1294,40 @@ export default function MapScreen({
     } : null);
 
     let distance  = 0;
-    let isInside  = true;   // default: allow if no zone configured
+    let isInside  = true;
 
     if (fenceZone && userLat != null) {
       distance = Math.round(haversine(userLat, userLon, fenceZone.latitude, fenceZone.longitude));
-      // Build hexagonal polygon vertices for this zone
       const hex = generateHexVertices(fenceZone.latitude, fenceZone.longitude, fenceZone.radius);
       isInside  = isInsidePolygon(userLat, userLon, hex);
-
-      // Show hexagonal zone on map
       cmd({
         action: 'showZone',
         lat:    fenceZone.latitude,
         lon:    fenceZone.longitude,
         name:   fenceZone.name,
         radius: fenceZone.radius,
-        hex:    hex,
+        hex,
         uLat:   userLat,
         uLon:   userLon,
       });
     }
 
-    // Determine result type
     let resultType = 'NO_ZONE';
     if (!fenceZone)     { resultType = 'NO_ZONE'; }
     else if (!parsed)   { resultType = 'PLAIN_TEXT'; }
     else if (isInside)  { resultType = 'OPENED'; }
     else                { resultType = 'OUTSIDE'; }
 
-    // ── Save to JSON scan log ─────────────────────────────────────────────
     await logScan({
       qrValue:  raw,
       qrUrl:    parsed?.url ?? null,
-      userLocation: userLat != null ? {
-        latitude:  userLat,
-        longitude: userLon,
-        accuracy:  gpsAcc,
-        address:   userAddress,
-      } : null,
-      matchedZone: fenceZone ? {
-        id:        fenceZone.id,
-        name:      fenceZone.name,
-        latitude:  fenceZone.latitude,
-        longitude: fenceZone.longitude,
-        radius:    fenceZone.radius,
-      } : null,
+      userLocation: userLat != null ? { latitude: userLat, longitude: userLon, accuracy: gpsAcc, address: userAddress } : null,
+      matchedZone: fenceZone ? { id: fenceZone.id, name: fenceZone.name, latitude: fenceZone.latitude, longitude: fenceZone.longitude, radius: fenceZone.radius } : null,
       distanceToZone: fenceZone ? distance : null,
       isInsideZone:   isInside,
       result:         resultType,
     });
 
-    // ── Show QR result sheet ──────────────────────────────────────────────
     setQrResult({
       url:         parsed?.url   ?? null,
       zoneName:    fenceZone?.name ?? null,
@@ -1229,9 +1336,12 @@ export default function MapScreen({
       isInside,
       gpsAccuracy: gpsAcc,
       userAddress,
+      outsideMessage: !isInside && fenceZone
+        ? `You are not within the permitted location of this hospital. Please visit the hospital premises to scan this QR code.`
+        : null,
     });
     setTappedPoint(null);
-  }, [gpsLoc, cmd, accessUnits, accessRole]);
+  }, [gpsLoc, cmd, accessUnits, accessRole, userSession]);
 
   // ── React to incoming lastRawQR prop ──────────────────────────────────────
   useEffect(() => {
@@ -1375,6 +1485,17 @@ export default function MapScreen({
         androidLayerType="hardware"
       />
 
+      {/* ════════ BACK BUTTON (top-left) ════════ */}
+      {onBack && (
+        <TouchableOpacity
+          style={S.backBtn}
+          onPress={onBack}
+          activeOpacity={0.78}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+          <Text style={S.backBtnTxt}>‹  Back</Text>
+        </TouchableOpacity>
+      )}
+
       {/* ════════ TOP-LEFT: GPS ACCURACY PILL ════════ */}
       <View style={S.gpsPill} pointerEvents="none">
         <View style={[S.gpsDot, gpsLoc ? S.gpsDotActive : S.gpsDotWait]} />
@@ -1509,10 +1630,37 @@ const S = StyleSheet.create({
   root: { flex:1, backgroundColor:'#f0ece3' },
   flex1: { flex:1 },
 
-  // ── GPS accuracy pill (top-left) ─────────────────────────────────────────
+  // ── Back button (top-left) ───────────────────────────────────────────────
+  backBtn: {
+    position: 'absolute',
+    top: Platform.OS === 'ios' ? 54 : 44,
+    left: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(12,15,30,0.85)',
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    zIndex: 25,
+    borderWidth: 1,
+    borderColor: C.BORDER,
+    elevation: 6,
+    shadowColor: '#000',
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  backBtnTxt: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: C.TEXT1,
+    letterSpacing: 0.2,
+  },
+
+  // ── GPS accuracy pill (top-left, below back button) ───────────────────────
   gpsPill: {
     position:'absolute',
-    top: Platform.OS === 'ios' ? 54 : 44,
+    top: Platform.OS === 'ios' ? 110 : 100,
     left: 14,
     flexDirection:'row',
     alignItems:'center',
